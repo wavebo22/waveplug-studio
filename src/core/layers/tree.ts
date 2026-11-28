@@ -385,6 +385,15 @@ export interface Row { layer: TreeLayer; context: boolean; filter?: SubRow }
  *  (strays: placed, pasted or dragged in) don't undo that: they are listed under it as its
  *  children, and WaveLayer moves new ones out (`aiStrayMoves`). */
 export const isVariantLayer = (l: TreeLayer) => !!l.ai && l.ai.variations > 0;
+/** 变体栏的滚轮: the variation `step` places after `shown` (down = next), past the last back to the
+ *  first and before the first to the last; nothing shown yet: the first (or the last going up). */
+export function cycleVariant(ids: readonly number[], shown: number | null, step: number): number | null {
+  if (!ids.length) return null;
+  const at = shown === null ? -1 : ids.indexOf(shown);
+  if (at < 0) return step >= 0 ? ids[0] : ids[ids.length - 1];
+  const n = ids.length;
+  return ids[(((at + step) % n) + n) % n];
+}
 /** `l` is one of the variations of the variant layer it is in (listed as a chip, not as a row). */
 const isVariationRow = (l: TreeLayer, parent: TreeLayer | undefined) => !!parent && isVariantLayer(parent) && parent.ai!.ids.includes(l.id);
 /** Compact rows are used for sub-rows and plain groups. A group with its own mask thumbnail

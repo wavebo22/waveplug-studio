@@ -22,7 +22,7 @@ import { trashAction, trashDropTarget } from "../core/layers/dragTrash.ts";
 import { explainWorkbenchError } from "../core/layers/workbenchCompatibility.ts";
 import { clampThumbPercent, legacyThumbPercent, thumbnailMetrics, THUMB_PERCENT_KEY } from "../core/layers/topControls.ts";
 import { MULTI_EFFECTS } from "../core/layers/effects.ts";
-import { type AdvancedFilter, type Filter, type LayerAction, aiStrayMoves, isAiStray, type StrayMemo, type LayerKind, type LockKey, type MoveStep, type Row, type SmartAction, type TreeLayer, type Where, BLEND_MODES, ancestors, isCompactRow, queryActive, clickSelect, contentUsers, canDropToDelete, type DeleteDragPart, canDropMaskOnto, copyPlan, dropPlan, previewMoveTree, dropZone, filterCounts, isVariantLayer, layerMenu, listedSelection, nextLayerAfterDelete, layerTags, linkPeers, lockPlan, packChips, lockedByGroup, sharedColors, selectionAfterLocalClear, visibleRows } from "../core/layers/tree.ts";
+import { type AdvancedFilter, type Filter, type LayerAction, aiStrayMoves, isAiStray, type StrayMemo, type LayerKind, type LockKey, type MoveStep, type Row, type SmartAction, type TreeLayer, type Where, BLEND_MODES, ancestors, isCompactRow, queryActive, clickSelect, contentUsers, canDropToDelete, type DeleteDragPart, canDropMaskOnto, copyPlan, dropPlan, previewMoveTree, dropZone, filterCounts, isVariantLayer, cycleVariant, layerMenu, listedSelection, nextLayerAfterDelete, layerTags, linkPeers, lockPlan, packChips, lockedByGroup, sharedColors, selectionAfterLocalClear, visibleRows } from "../core/layers/tree.ts";
 import { isDuplicateLayerDoubleAction, isLayerDoubleClick, type LayerClickPoint, type LayerDoubleAction } from "../core/layers/clicks.ts";
 import { matchesInlineRenameRow } from "../core/layers/rename.ts";
 import { type DocChecker, type LayerTools, type LayerTree, type PsHost, type RunOptions, type TargetPart, ADJUSTMENTS } from "../ps/host.ts";
@@ -1261,7 +1261,7 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
     replace(r.eye); r.eye.className = "lt-eye none"; r.eye.title = ""; r.eye.style.backgroundColor = "";
     replace(r.body, guideEl(index),
       h("div", { class: "lt-chips" }, ...places.map(i => variantChip(l, i))));
-    r.el.title = `${l.name} 的变体：单击换成那一个，× 删除`;
+    r.el.title = `${l.name} 的变体：单击换成那一个，滚轮依次切换，× 删除`;
   }
 
   function variantChip(l: TreeLayer, i: number): HTMLElement {
@@ -1816,9 +1816,40 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
     const w = e as WheelEvent;
     if (!w.deltaY) return;
     e.preventDefault();
+    // over a variant bar: the wheel steps through the variations (wrapping round), not the list
+    const vrow = (e.target as HTMLElement | null)?.closest?.(".lt-variant-row") as HTMLElement | null;
+    const vr = vrow ? pool.find(p => p.el === vrow) : undefined, vl = vr ? byId.get(vr.id) : undefined;
+    if (vl && isVariantLayer(vl)) { wheelVariant(vl, w.deltaY); return; }
     if (!scroller.scrolling()) hideFrame(); // the rows are about to move under the pointer
     scroller.by((w.deltaY > 0 ? 1 : -1) * Math.max(1, Math.min(10, Math.round(Math.abs(w.deltaY) / 40)) || 3));
   });
+  /** 变体栏的滚轮: one variation a notch, shown at once in the list;
+   *  Photoshop gets one switch at a time, always to the latest — a fast spin never queues up switches */
+  let wheelVar: { layer: number; target: number; sent: number | null; sum: number; busy: boolean } | null = null;
+  function wheelVariant(l: TreeLayer, dy: number) {
+    const ai = l.ai!;
+    if (wheelVar?.layer !== l.id) wheelVar = { layer: l.id, target: ai.shown ?? ai.ids[0], sent: ai.shown, sum: 0, busy: false };
+    const w = wheelVar;
+    // a mouse notch (≥ 40 px) is one step; a touchpad's small deltas count once they add up to one
+    w.sum = Math.abs(dy) >= 40 ? dy : w.sum + dy;
+    if (Math.abs(w.sum) < 40) return;
+    const step = Math.sign(w.sum);
+    w.sum = 0;
+    // in the bar's order (v1, v2 …), whatever order Photoshop keeps them in
+    const num = (id: number) => Number(/^v(\d+)/.exec(byId.get(id)?.name ?? "")?.[1] ?? 0);
+    const order = [...ai.ids].sort((a, b) => num(a) - num(b));
+    const next = cycleVariant(order, w.target, step);
+    if (next === null || next === w.target) return;
+    w.target = next;
+    variantPreview.leave();
+    ai.shown = next; draw();
+    if (w.busy) return;
+    w.busy = true;
+    void (async () => {
+      try { while (w.sent !== w.target && wheelVar === w) { w.sent = w.target; await run("showVariant", [l.id], String(w.sent)); } }
+      finally { w.busy = false; if (wheelVar === w) wheelVar = null; }
+    })();
+  }
   let thumbDrag: { y0: number; f0: number } | null = null;
   sthumb.addEventListener("mousedown", e => { e.stopPropagation(); hideFrame(); thumbDrag = { y0: (e as MouseEvent).clientY, f0: firstRow }; armThumbMoves(); });
   sbar.addEventListener("mousedown", e => {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { type MenuItem, type RawLayer, ancestors, effectsOf, isVariantLayer, isCompactRow, packChips, rawProblem, buildTree, clickSelect, contentUsers, deleteTargets, nextLayerAfterDelete, planLayerDeletion, canDropToDelete, canDropMaskOnto, copyPlan, dropPlan, previewMoveTree, dropZone, filterCounts, layerMenu, layerTags, linkPeers, listedSelection, lockPlan, lockedByGroup, rowLockIcons, sharedColors, selectionAfterLocalClear, visibleRows } from "../src/core/layers/tree.ts";
+import { type MenuItem, type RawLayer, ancestors, effectsOf, isVariantLayer, isCompactRow, packChips, rawProblem, buildTree, clickSelect, contentUsers, deleteTargets, nextLayerAfterDelete, planLayerDeletion, canDropToDelete, canDropMaskOnto, copyPlan, dropPlan, previewMoveTree, dropZone, filterCounts, cycleVariant, layerMenu, layerTags, linkPeers, listedSelection, lockPlan, lockedByGroup, rowLockIcons, sharedColors, selectionAfterLocalClear, visibleRows } from "../src/core/layers/tree.ts";
 import { ThumbCache, frameThumb, pictureArea, thumbArea } from "../src/core/layers/thumbs.ts";
 
 const raw = (id: number, name: string, kind: number, extra: Partial<RawLayer> = {}): RawLayer =>
@@ -646,4 +646,15 @@ test("listedSelection: a variation picked on the canvas (Ctrl+click) selects its
   assert.deepEqual(listedSelection(t, [20, inner, 10, ...g.ai!.ids]), [20, 10]);
   // ordinary layers and unknown ids stay as they are
   assert.deepEqual(listedSelection(t, [1, 30, 999]), [1, 30, 999]);
+});
+
+test("cycleVariant: the wheel steps through the variations, round from the last to the first", () => {
+  const ids = [11, 12, 13];
+  assert.equal(cycleVariant(ids, 11, 1), 12);
+  assert.equal(cycleVariant(ids, 13, 1), 11);
+  assert.equal(cycleVariant(ids, 11, -1), 13);
+  assert.equal(cycleVariant(ids, null, 1), 11);
+  assert.equal(cycleVariant(ids, null, -1), 13);
+  assert.equal(cycleVariant(ids, 99, 1), 11);
+  assert.equal(cycleVariant([], 11, 1), null);
 });
