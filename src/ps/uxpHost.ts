@@ -7,6 +7,7 @@ import { placeGray } from "../core/image/compose.ts";
 import { crumb, flushLog, log } from "../app/log.ts";
 import type { CanvasView } from "../core/overlay/protocol.ts";
 import type { VectorInput } from "../core/overlay/svgFragment.ts";
+import { type Homes, type HomesBook, alignShift, keepHomes } from "../core/layers/variantHomes.ts";
 import { type FileDropItem, type FileDropResult, type FileDropSpot, pageImage, webImageExt, webImageName } from "../core/layers/fileDrop.ts";
 import { type ActiveLayer, type Capture, type DocInfo, BLEND_PREFIX, EXPAND_PREFIX, EXTRACT_PREFIX, FILL_PREFIX, GENERATE_PREFIX, UPSCALE_PREFIX, type FillGroup, type LayerInfo, type Pads, type PsHost, type Variation, type VariationMask, padsLabel, parsePads } from "./host.ts";
 
@@ -286,6 +287,38 @@ function variationLayers(group: any): { layer: any; n: number; prompt: string }[
     if (m) out.push({ layer: l, n: Number(m[1]), prompt: m[2] ?? "" });
   }
   return out.sort((a, b) => a.n - b.n);
+}
+
+/** A document's key across sessions: its file, or its title while unsaved. */
+export function docKeyOf(d: any): string {
+  let key = "";
+  try { key = String(d.path || d.title || d.name || ""); } catch { /* unsaved: title only */ }
+  return key || "doc" + d.id;
+}
+
+const HOMES_KEY = "wp.variantHomes";
+/** a variation and where it is (its bounds' top-left), for alignVariation */
+export function variationAt(l: any): { id: number; at: { x: number; y: number } } { const b = boundsRect(l); return { id: l.id, at: { x: b.left, y: b.top } }; }
+const loadHomes = (): HomesBook => { try { return JSON.parse(localStorage.getItem(HOMES_KEY) ?? "null") ?? {}; } catch { return {}; } };
+
+/**
+ * Inside a modal, after `to` was made the shown variation of AI layer `groupId` in place of `from`:
+ * `to` moves to sit as `from` did (each variation's home is kept as data: core/layers/variantHomes.ts).
+ * `fresh`: `to` was just made, where it is now is its home. Never fails the switch itself.
+ */
+export async function alignVariation(doc: any, groupId: number, from: any | undefined, to: any, fresh = false): Promise<void> {
+  try {
+    const key = docKeyOf(doc), book = loadHomes();
+    let homes: Homes = book[key]?.[groupId] ?? {};
+    // `from`: a layer, or where one was before it was deleted (variationAt)
+    const f = from && ("at" in from ? from : variationAt(from));
+    if (fresh) homes = { ...homes, [to.id]: variationAt(to).at };
+    if (!f || f.id === to.id) { if (fresh) localStorage.setItem(HOMES_KEY, JSON.stringify(keepHomes(book, key, groupId, homes))); return; }
+    const r = alignShift(homes, f, variationAt(to));
+    if (r.dx || r.dy) await to.translate(r.dx, r.dy);
+    localStorage.setItem(HOMES_KEY, JSON.stringify(keepHomes(book, key, groupId, r.homes)));
+    if (r.dx || r.dy) log("info", "variation aligned", JSON.stringify({ group: groupId, from: f.id, to: to.id, dx: r.dx, dy: r.dy }));
+  } catch (e) { log("warn", "variation align", groupId, e); }
 }
 
 function boundsRect(l: any): Rect {
@@ -839,8 +872,10 @@ export class UxpHost implements PsHost {
     await step("WavePlug 切换变体", g.docId, async () => {
       const group = findLayer(docById(g.docId).layers, g.layerId);
       if (!group) throw new Error("AI 填充图层组已不存在");
-      for (const v of variationLayers(group)) v.layer.visible = v.layer.id === layerId;
+      const vs = variationLayers(group), from = vs.find(v => v.layer.visible && v.layer.id !== layerId)?.layer, to = vs.find(v => v.layer.id === layerId)?.layer;
+      for (const v of vs) v.layer.visible = v.layer.id === layerId;
       group.visible = true;
+      if (to) await alignVariation(docById(g.docId), group.id, from, to);
     });
   }
 
@@ -874,7 +909,7 @@ export class UxpHost implements PsHost {
       const group = findLayer(doc.layers, g.layerId);
       const layer = group && findLayer(group.layers, layerId);
       if (!layer) return;
-      const wasVisible = layer.visible;
+      const wasVisible = layer.visible, was = variationAt(layer);
       const [result] = await play([{
         _obj: "delete", _target: [{ _ref: "layer", _id: layerId }, { _ref: "document", _id: g.docId }],
         _options: { dialogOptions: "silent" },
@@ -882,7 +917,7 @@ export class UxpHost implements PsHost {
       if (result?._obj === "error") throw new Error(result?.message || "Photoshop 无法删除变体图层");
       if (findLayer(doc.layers, layerId)) throw new Error("变体删除后仍存在，请重试");
       const rest = variationLayers(group);
-      if (wasVisible && rest.length) rest[rest.length - 1].layer.visible = true;
+      if (wasVisible && rest.length) { const next = rest[rest.length - 1].layer; next.visible = true; await alignVariation(doc, group.id, was, next); }
     });
   }
 
@@ -1044,8 +1079,10 @@ export class UxpHost implements PsHost {
       try { await imaging.putLayerMask({ documentID: doc.id, layerID: layer.id, imageData: m, targetBounds: { left: mask.rect.left, top: mask.rect.top } }); }
       finally { m.dispose(); }
 
+      const was = variationLayers(group).find(v => v.layer.visible && v.layer.id !== layer.id)?.layer;
       for (const v of variationLayers(group)) v.layer.visible = v.layer.id === layer.id;
       group.visible = true;
+      await alignVariation(doc, group.id, was, layer, true);
       if (userDoc && userDoc.id !== doc.id && this.docExists(userDoc.id)) app.activeDocument = userDoc;
       await trace(`done v${n}`);
       return { layerId: layer.id, number: n, label: String(n), prompt: prompt.trim(), visible: true };

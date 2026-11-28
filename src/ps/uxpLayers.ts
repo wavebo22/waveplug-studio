@@ -9,7 +9,7 @@ import type { ToolResult } from "../core/layers/smart.ts";
 import { type LayerAction, type MoveStep, type RawLayer, buildTree, ALIGNS, DISTRIBUTES, nextLayerAfterDelete, planLayerDeletion, effectsOf, EFFECTS, rawProblem } from "../core/layers/tree.ts";
 import { addEffect, effectItem, hasEffects, removeEffect } from "../core/layers/effects.ts";
 import { type LayerDeleteResult, type LayerTree, type MoveOptions, type RunOptions, type TargetPart, ADJUSTMENTS } from "./host.ts";
-import { docById, findLayer, modal, onModalDone, play, step } from "./uxpHost.ts";
+import { alignVariation, variationAt, docById, docKeyOf, findLayer, modal, onModalDone, play, step } from "./uxpHost.ts";
 import { act, selectLayers, UxpTools } from "./uxpTools.ts";
 import { type MaskKind, maskTransferDescriptors } from "./maskTransfer.ts";
 import { type StagedLayer, snapName } from "../core/layers/workbench.ts";
@@ -428,11 +428,6 @@ async function repairLayerPlacement(doc: any, itemId: number, relativeId: number
 }
 
 /** The document across sessions: its file, or its title before it is saved. */
-function docKeyOf(d: any): string {
-  let key = "";
-  try { key = String(d.path || d.title || d.name || ""); } catch { /* unsaved: title only */ }
-  return key || "doc" + d.id;
-}
 
 export class UxpLayerTree implements LayerTree {
   async placeStaged(entries: StagedLayer[], options?: import("./uxpWorkbench.ts").WorkbenchPlacementOptions) {
@@ -1380,9 +1375,12 @@ export class UxpLayerTree implements LayerTree {
         const g = findLayer(docById(docId).layers, ids[0]);
         if (!g) throw new Error("这个变体图层已经不在了");
         const kids = (g.layers ?? []).filter((x: any) => /^v\d+/.test(x.name));
-        if (!kids.some((x: any) => x.id === vid)) throw new Error("这个变体已经不在了");
+        const to = kids.find((x: any) => x.id === vid), from = kids.find((x: any) => x.visible && x.id !== vid);
+        if (!to) throw new Error("这个变体已经不在了");
         for (const x of kids) x.visible = x.id === vid;
         g.visible = true;
+        // the one shown now sits where the one before it was (variation homes kept as data)
+        await alignVariation(docById(docId), g.id, from, to);
       }));
       return;
     }
@@ -1393,7 +1391,7 @@ export class UxpLayerTree implements LayerTree {
         const g = findLayer(docById(docId).layers, ids[0]);
         const v = g && (g.layers ?? []).find((x: any) => x.id === vid);
         if (!v) throw new Error("这个变体已经不在了");
-        const wasShown = v.visible;
+        const wasShown = v.visible, was = variationAt(v);
         const [response] = await play([{
           _obj: "delete", _target: [{ _ref: "layer", _id: vid }, docRef(docId)],
           _options: { dialogOptions: "silent" },
@@ -1401,7 +1399,7 @@ export class UxpLayerTree implements LayerTree {
         if (response?._obj === "error") throw new Error(response.message || "Photoshop 拒绝删除此变体");
         if (findLayer(docById(docId).layers, vid)) throw new Error("Photoshop 未删除该变体图层");
         const rest = (g.layers ?? []).filter((x: any) => /^v\d+/.test(x.name));
-        if (wasShown && rest.length) rest[rest.length - 1].visible = true;
+        if (wasShown && rest.length) { const next = rest[rest.length - 1]; next.visible = true; await alignVariation(docById(docId), g.id, was, next); }
       }));
       return;
     }
