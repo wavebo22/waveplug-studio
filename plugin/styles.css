@@ -788,10 +788,14 @@ button, .ub { font: inherit; color: inherit; background: none; border: 0; paddin
 .lt-fx-master.off { color: var(--c-text-3); }
 
 .lt-rename { flex: 1 1 0; width: 0; min-width: 40px; height: var(--h-s); box-sizing: border-box; margin: 0; background: var(--c-field); color: var(--c-text); border: 1px solid var(--c-accent); border-radius: var(--r); font: inherit; padding: 0 var(--sp-3); outline: none; }
-.lt-bar { flex: none; display: flex; justify-content: flex-end; align-items: center; margin-left: auto; }
-.lt-foot { position: relative; z-index: 9; flex: none; display: flex; flex-wrap: wrap; align-items: center; margin-top: 6px; padding-top: 4px; border-top: 1px solid var(--c-line-soft); }
-.lt-foot-btns { display: flex; align-items: center; }
+/* 底栏: one row (two when the panel is narrow), every button the same pinned height and centred —
+   UXP doesn't hold a button to `height` alone, so min/max too */
+.lt-bar { flex: none; display: flex; justify-content: flex-end; align-items: center; height: var(--h-m); margin-left: auto; }
+.lt-foot { position: relative; z-index: 9; flex: none; display: flex; flex-wrap: wrap; align-items: center; margin-top: 6px; padding: 4px 0; border-top: 1px solid var(--c-line-soft); }
+.lt-foot-btns { flex: none; display: flex; align-items: center; height: var(--h-m); }
 .lt-foot-btns > * { margin-right: 4px; }
+.lt-foot .lt-head-btn, .lt-foot .lt-tool { flex: none; display: flex; align-items: center; justify-content: center; box-sizing: border-box; height: var(--h-m); min-height: var(--h-m); max-height: var(--h-m); margin-top: 0; margin-bottom: 0; }
+.lt-foot .lt-head-btn { padding: 0 8px; }
 .lt-info { flex: none; height: 16px; line-height: 16px; margin: -4px 0 6px; font-size: var(--fs-s); color: var(--c-text); opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .lt-tool { width: var(--h-m); height: var(--h-m); margin-left: 2px; border-radius: var(--r); color: var(--c-text); }
 .lt-tool:hover { background: var(--c-hover); }

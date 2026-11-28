@@ -687,28 +687,22 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
   const updateLinksBtn = h("button", { class: "lt-top-icon", title: "更新所有链接图层：链接的文件在外面改过后，读入新内容" }, ic("refresh", "m"));
   updateLinksBtn.addEventListener("click", () => { if (docId !== null) void run("updateAllModified", ids()); });
   setShown(updateLinksBtn, false);
-  const frameBtn = h("button", { class: "lt-head-btn", title: "悬停边框：鼠标停在一行上，画布上先用细蓝框标出这个图层的范围，稍停一下改为沿图层形状的外轮廓加格子填色（被其他图层挡住的部分也会显示）；不改变选中的图层。需要外置 helper 在运行" }, "悬停边框");
-  const renderFrameBtn = () => frameBtn.classList.toggle("off", !frameOn);
-  frameBtn.addEventListener("click", () => {
+  // 悬停边框 and 原版命令（测试）: switches in the ☰ menu (openPanelMenu)
+  function toggleFrame() {
     frameOn = !frameOn;
     try { localStorage.setItem("wp.layers.hoverFrame", frameOn ? "on" : "off"); } catch { /* not kept */ }
-    renderFrameBtn();
     if (!frameOn) hideFrame();
-  });
-  renderFrameBtn();
+    status(frameOn ? "悬停边框已开启" : "悬停边框已关闭", "info");
+  }
   // 原版命令（测试）: the commands that have one run as Photoshop's own menu item (uxpLayers.runNative)
   let nativeOn = (() => { try { return localStorage.getItem(NATIVE_COMMANDS_KEY) === "on"; } catch { return false; } })();
-  const nativeBtn = h("button", { class: "lt-head-btn", title: "原版命令（测试）：删除、编组、合并、转换为智能对象、剪贴蒙版、图层样式等命令改用 Photoshop 自己的菜单命令执行（先在 PS 里选中这些图层）。撤销记录、对话框、能否执行都由 Photoshop 决定；找不到对应菜单的命令仍按插件方式执行" }, "原版命令");
-  const renderNativeBtn = () => nativeBtn.classList.toggle("off", !nativeOn);
-  nativeBtn.addEventListener("click", () => {
+  function toggleNative() {
     nativeOn = !nativeOn;
     try { localStorage.setItem(NATIVE_COMMANDS_KEY, nativeOn ? "on" : "off"); } catch { /* not kept */ }
-    renderNativeBtn();
     updateHints();
     log("info", "native commands", nativeOn ? "on" : "off");
     status(nativeOn ? "已切换为原版命令（测试）" : "已切换回插件命令", "info");
-  });
-  renderNativeBtn();
+  }
   // Expand/collapse in the search row (1.2 beta: text toggles instead of five icon buttons).
   // 组 / 效果 each toggle: ▸ = something is folded, click unfolds all; ▾ = all unfolded, click folds all.
   const expandBtn = (label: string) => {
@@ -3744,7 +3738,7 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
     const held = layers.filter(l => ancestors(layers, l.id).some(a => groups.has(a))
       && !ancestors(layers, l.id).some(a => { const g = byId.get(a); return !!g && isVariantLayer(g); })).map(l => l.id);
     const linkedCount = layers.filter(l => l.smart?.linked).length;
-    const items: PopItem[] = [
+    const items: (MenuItem | "-")[] = [
       { label: "新建图层…", hint: "名称、颜色、模式", run: () => void run("newLayerDialog", ids()) },
       { label: "选择…", hint: "所有、反选、相似、同色、链接、隐藏、空图层", run: () => setTimeout(() => openSelectMenu(), 0) },
       "-",
@@ -3757,10 +3751,30 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
       { label: blank.length ? `删除空图层（${blank.length}）` : "删除空图层", hint: "Ctrl+Z 可撤销", enabled: blank.length > 0, run: () => void run("delete", blank) },
       { label: held.length ? `锁定组内的所有图层（${held.length}）` : "锁定组内的所有图层", hint: groups.size ? undefined : "请先选中图层组", enabled: held.length > 0, run: () => void run("lock", held) },
       "-",
-      { label: shortcutsOn ? "快捷键：已开启" : "快捷键：已关闭", hint: "鼠标在面板上时 Ctrl+J / G / E / [ ] 等",
+      { label: "快捷键", checked: shortcutsOn, hint: "鼠标在面板上时 Ctrl+J / G / E / [ ] 等",
         run: () => { shortcutsOn = !shortcutsOn; localStorage.setItem(SHORTCUT_KEY, shortcutsOn ? "on" : "off"); updateHints(); status(shortcutsOn ? "图层面板快捷键已开启" : "图层面板快捷键已关闭", "info"); } },
+      { label: "悬停边框", checked: frameOn, hint: "停在一行上时在画布上标出图层范围", run: toggleFrame },
+      { label: "原版命令（测试）", checked: nativeOn, hint: "删除、编组等改用 Photoshop 自己的菜单命令", run: toggleNative },
     ];
-    popup.open(items, barTop() - 2, { upward: true, from: menuBtn, left: offsetIn(menuBtn, el)?.x ?? 4 });
+    // the helper's menu at the pointer, as the right-click menu (选择… a submenu there)
+    const select = selectMenu(layers, selected).map((c): MenuItem => ({ label: c.enabled ? `${c.label}（${c.ids.length}）` : c.label, hint: c.enabled ? c.hint : c.disabledReason, enabled: c.enabled, run: () => void selectIds(c.ids, c.label) }));
+    if (openNativeMenu("图层面板", items.map(x => x !== "-" && "label" in x && x.label === "选择…" ? { label: "选择", children: select } : x))) return;
+    popup.open(items.map(x => x !== "-" && "checked" in x ? { ...x, label: (x.checked ? "✓ " : "") + x.label } : x), barTop() - 2, { upward: true, from: menuBtn, left: offsetIn(menuBtn, el)?.x ?? 4 });
+  }
+  /** a menu row: PopItem's, with a check mark */
+  type MenuItem = { label: string; hint?: string; enabled?: boolean; checked?: boolean; run: () => void };
+  type MenuEntry = MenuItem | { label: string; children: MenuItem[] } | "-";
+  /** `items` as the helper's menu at the pointer (like the right-click menu); false when it can't show one */
+  function openNativeMenu(title: string, items: MenuEntry[]): boolean {
+    const runs: (() => void)[] = [];
+    const node = (x: MenuEntry): MenuNode => x === "-" ? { separator: true }
+      : "children" in x ? { label: x.label, children: x.children.map(node) }
+      : { id: String(runs.push(x.run) - 1), label: x.label, hint: x.hint, enabled: x.enabled !== false, checked: x.checked };
+    const p = overlay?.openMenu(title, items.map(node)) ?? null;
+    if (!p) return false;
+    popup.close();
+    void p.then(id => { if (id !== null) runs[Number(id)]?.(); });
+    return true;
   }
 
   // ── keyboard shortcuts, Photoshop's own for the Layers panel. Only while the pointer is over
@@ -4085,7 +4099,7 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
     props, lockRow,
     list,
     workbench.el,
-    h("div", { class: "lt-foot" }, h("div", { class: "lt-foot-btns" }, menuBtn, ...(aiOrganize ? [aiOrganize.button] : []), ...(docCheck ? [docCheck.button] : []), ...(aiRewrite ? [aiRewrite.button] : []), frameBtn, nativeBtn, ...(WORKBENCH_ENABLED ? [workbench.toggleButton] : [])), bar));
+    h("div", { class: "lt-foot" }, h("div", { class: "lt-foot-btns" }, menuBtn, ...(aiOrganize ? [aiOrganize.button] : []), ...(docCheck ? [docCheck.button] : []), ...(aiRewrite ? [aiRewrite.button] : []), ...(WORKBENCH_ENABLED ? [workbench.toggleButton] : [])), bar));
   render();
   return { el, refresh, fileDropSpot, clearFileDropSpot, docId: () => docId };
 }
