@@ -3373,7 +3373,8 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
   el.addEventListener("mouseenter", () => { pointerIn = true; refocus("hover"); });
   // no drag state here: UXP fires leave/enter spuriously mid-drag; locateDrag owns the region
   el.addEventListener("mouseleave", () => { variantPreview.leave(); hintOverCancel?.(); pointerIn = false; if (!drag?.active) { hintZone = "none"; hintLayer = null; updateHints(); } });
-  const popup = createPopup(el);
+  // every menu of this panel is the helper's, at the pointer, as the right-click menu (popupMenu.ts)
+  const popup = createPopup(el, () => overlay ? (title, items) => overlay.openMenu(title, items) : null);
   /** y (px from the panel section's top) just below row `idx` */
   const rowBottom = (idx: number) => list.offsetTop + yOf(idx + 1);
   /** y of the bottom toolbar from the panel section's top. `bar.offsetTop` alone is relative to
@@ -3738,7 +3739,7 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
     const held = layers.filter(l => ancestors(layers, l.id).some(a => groups.has(a))
       && !ancestors(layers, l.id).some(a => { const g = byId.get(a); return !!g && isVariantLayer(g); })).map(l => l.id);
     const linkedCount = layers.filter(l => l.smart?.linked).length;
-    const items: (MenuItem | "-")[] = [
+    const items: PopItem[] = [
       { label: "新建图层…", hint: "名称、颜色、模式", run: () => void run("newLayerDialog", ids()) },
       { label: "选择…", hint: "所有、反选、相似、同色、链接、隐藏、空图层", run: () => setTimeout(() => openSelectMenu(), 0) },
       "-",
@@ -3756,25 +3757,9 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
       { label: "悬停边框", checked: frameOn, hint: "停在一行上时在画布上标出图层范围", run: toggleFrame },
       { label: "原版命令（测试）", checked: nativeOn, hint: "删除、编组等改用 Photoshop 自己的菜单命令", run: toggleNative },
     ];
-    // the helper's menu at the pointer, as the right-click menu (选择… a submenu there)
-    const select = selectMenu(layers, selected).map((c): MenuItem => ({ label: c.enabled ? `${c.label}（${c.ids.length}）` : c.label, hint: c.enabled ? c.hint : c.disabledReason, enabled: c.enabled, run: () => void selectIds(c.ids, c.label) }));
-    if (openNativeMenu("图层面板", items.map(x => x !== "-" && "label" in x && x.label === "选择…" ? { label: "选择", children: select } : x))) return;
-    popup.open(items.map(x => x !== "-" && "checked" in x ? { ...x, label: (x.checked ? "✓ " : "") + x.label } : x), barTop() - 2, { upward: true, from: menuBtn, left: offsetIn(menuBtn, el)?.x ?? 4 });
-  }
-  /** a menu row: PopItem's, with a check mark */
-  type MenuItem = { label: string; hint?: string; enabled?: boolean; checked?: boolean; run: () => void };
-  type MenuEntry = MenuItem | { label: string; children: MenuItem[] } | "-";
-  /** `items` as the helper's menu at the pointer (like the right-click menu); false when it can't show one */
-  function openNativeMenu(title: string, items: MenuEntry[]): boolean {
-    const runs: (() => void)[] = [];
-    const node = (x: MenuEntry): MenuNode => x === "-" ? { separator: true }
-      : "children" in x ? { label: x.label, children: x.children.map(node) }
-      : { id: String(runs.push(x.run) - 1), label: x.label, hint: x.hint, enabled: x.enabled !== false, checked: x.checked };
-    const p = overlay?.openMenu(title, items.map(node)) ?? null;
-    if (!p) return false;
-    popup.close();
-    void p.then(id => { if (id !== null) runs[Number(id)]?.(); });
-    return true;
+    // 选择 as a submenu
+    const select = selectMenu(layers, selected).map((c): PopItem => ({ label: c.enabled ? `${c.label}（${c.ids.length}）` : c.label, hint: c.enabled ? c.hint : c.disabledReason, enabled: c.enabled, run: () => void selectIds(c.ids, c.label) }));
+    popup.open(items.map(x => x !== "-" && "label" in x && x.label === "选择…" ? { label: "选择", children: select } : x), barTop() - 2, { upward: true, from: menuBtn, left: offsetIn(menuBtn, el)?.x ?? 4, title: "图层面板" });
   }
 
   // ── keyboard shortcuts, Photoshop's own for the Layers panel. Only while the pointer is over
