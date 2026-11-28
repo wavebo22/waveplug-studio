@@ -2047,6 +2047,9 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
           if (strays.steps.length) void rescueAiStrays(r.docId, strays.steps, strays.memo);
           if (r.docId !== docId) queueMicrotask(() => workbenchWindow?.docChanged());
           docId = r.docId; layers = r.layers; byId = new Map(layers.map(l => [l.id, l])); users = contentUsers(layers); colors = sharedColors(layers, users); canvas = { width: r.width, height: r.height };
+          // Photoshop picked a layer inside an AI result (Ctrl+click on the canvas): it selects the
+          // whole AI layer too, as a click on its row does, so moving or editing takes all of it
+          if (!stale && !localClear && [...selected].join(",") !== r.selected.join(",")) void selectWholeAi(r.docId, [...selected], r.selected);
         }
         // another document in front: 检查 / AI 整理 / 改写 follow it (each document has its own)
         if (docId !== assistDoc) { assistDoc = docId; queueMicrotask(assistDocChanged); }
@@ -2065,6 +2068,22 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
 
   /** Commit the panel selection to Photoshop, including the empty selection. The generation
    *  check prevents a previous Ctrl/Shift click from restoring layers after a blank-area click. */
+  /** Photoshop's selection `host` → the listed rows `ids` (core listedSelection), quietly: Photoshop busy
+   *  (a drag with the move tool still under way) is tried again shortly while nothing else was chosen. */
+  async function selectWholeAi(doc: number, ids: number[], host: number[], tries = 0) {
+    const same = () => doc === docId && selecting === 0 && lastHostSelection?.docId === doc && lastHostSelection.ids.join(",") === host.join(",");
+    if (!same()) return;
+    ownSelect = [...ids].sort().join(",");
+    const job = selectTail.then(() => same() ? tree.select(doc, ids) : undefined);
+    selectTail = job.catch(() => undefined);
+    try { await job; log("info", "layer select whole AI layer", JSON.stringify({ host, ids })); }
+    catch (e) {
+      ownSelect = null;
+      if (tries < 4) setTimeout(() => { void selectWholeAi(doc, ids, host, tries + 1); }, 500);
+      else log("info", "layer select whole AI layer skipped", JSON.stringify({ host, ids }), e);
+    }
+  }
+
   async function commitSelection(why: "select" | "clear") {
     if (docId === null || deleting) return;
     ownSelect = [...selected].sort().join(",");
