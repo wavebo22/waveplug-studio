@@ -26,6 +26,8 @@ export interface Region {
   mask: Uint8Array;
   /** its pixels */
   area: number;
+  /** 物体分色: the colour group most of it has (regions of one object share it) */
+  group?: number;
 }
 
 /** More regions than this make the numbered picture unreadable: the smallest are left out. */
@@ -91,7 +93,7 @@ const MISSED_AREA = 0.002;
 
 /** The regions in the merged 分区图 masks (core/image/qwenMaps.ts combineMaps), numbered top to
  *  bottom, left to right. */
-export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "text" | "fg" | "textOnly" | "artOnly"> & { missed: Uint8Array | null }): Region[] {
+export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "text" | "fg" | "textOnly" | "artOnly"> & { missed: Uint8Array | null; instance?: Uint8Array | null }): Region[] {
   const L = Math.max(w, h);
   // ── text: the magenta, long thin lines taken out (a rule beside a column is a graphic), as lines
   const textInk = finishInk(w, h, maps.text.slice()).ink;
@@ -113,16 +115,21 @@ export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "tex
   }
   // a magenta block 只留文字 dropped and 只留图形 kept is a graphic (a seal): its pixels stay with them
   const onlyText = maps.textOnly ? dilate(maps.textOnly, w, h, 2) : null, onlyArt = maps.artOnly ? dilate(maps.artOnly, w, h, 1) : null;
+  const inst = maps.instance ?? null;
   const isArt = (b: Rect) => {
-    if (!onlyText || !onlyArt) return false;
-    let n = 0, t = 0, a = 0;
+    if (!onlyArt || !onlyText && !inst) return false;
+    let n = 0, t = 0, a = 0, c = 0;
     for (let y = b.top; y < b.bottom; y++) for (let x = b.left; x < b.right; x++) {
       const i = y * w + x;
       if (!textInk[i]) continue;
-      n++; if (onlyText?.[i]) t++; if (onlyArt?.[i]) a++;
+      n++; if (onlyText?.[i]) t++; if (onlyArt[i]) a++; if (inst?.[i]) c++;
     }
     if (!n) return false;
-    return t / n < SEAL_TEXT && a / n > SEAL_ART;
+    if (onlyText) return t / n < SEAL_TEXT && a / n > SEAL_ART;
+    // without 只留文字: both text-free pictures keep it, and it is small and squarish (a seal — not a
+    // calligraphy title, which 只留图形 also kept, 11-29)
+    const bw = rectW(b), bh = rectH(b);
+    return a / n > 0.6 && c / n > 0.6 && Math.max(bw, bh) <= 1.6 * Math.min(bw, bh) && bw * bh <= 0.01 * w * h;
   };
   const textPix = new Uint8Array(w * h);
   const out: Omit<Region, "id">[] = [];
@@ -179,11 +186,48 @@ export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "tex
       out.push({ kind: "missed", box: b, mask, area: c.n });
     });
   }
+  // 物体分色: each region's colour group; graphics of one colour close together are one region
+  let all = out;
+  if (inst) {
+    for (const r of all) {
+      const count = new Map<number, number>(), bw = rectW(r.box);
+      for (let y = r.box.top; y < r.box.bottom; y++) for (let x = r.box.left; x < r.box.right; x++) {
+        if (!r.mask[(y - r.box.top) * bw + x - r.box.left]) continue;
+        const gq = inst[y * w + x];
+        if (gq) count.set(gq, (count.get(gq) ?? 0) + 1);
+      }
+      let best = 0, bestN = 0;
+      for (const [gq, n] of count) if (n > bestN) { best = gq; bestN = n; }
+      if (best && bestN >= 0.4 * r.area) r.group = best;
+    }
+    all = mergeGroups(all, Math.max(4, Math.round(0.03 * L)));
+  }
   // the largest MAX_REGIONS, numbered in reading order (rows of about a line's height)
-  const kept = out.sort((a, b) => b.area - a.area).slice(0, MAX_REGIONS);
+  const kept = all.sort((a, b) => b.area - a.area).slice(0, MAX_REGIONS);
   const row = Math.max(4, 0.02 * L);
   kept.sort((a, b) => Math.floor(a.box.top / row) - Math.floor(b.box.top / row) || a.box.left - b.box.left);
   return kept.map((r, i) => ({ ...r, id: i + 1 }));
+}
+
+/** Graphics (not text) of one 物体分色 group whose boxes are within `gap` of each other, joined. */
+function mergeGroups(regions: Omit<Region, "id">[], gap: number): Omit<Region, "id">[] {
+  const rs = regions.map(r => ({ ...r }));
+  const near = (a: Rect, b: Rect) => Math.max(a.left - b.right, b.left - a.right, a.top - b.bottom, b.top - a.bottom) <= gap;
+  for (let again = true; again;) {
+    again = false;
+    for (let i = 0; i < rs.length && !again; i++) for (let j = i + 1; j < rs.length; j++) {
+      const a = rs[i], b = rs[j];
+      if (a.kind === "text" || b.kind === "text" || !a.group || a.group !== b.group || !near(a.box, b.box)) continue;
+      const u = union(a.box, b.box), uw = rectW(u), mask = new Uint8Array(uw * rectH(u));
+      for (const r of [a, b]) {
+        const rw = rectW(r.box);
+        for (let y = 0; y < rectH(r.box); y++) for (let x = 0; x < rw; x++) if (r.mask[y * rw + x]) mask[(y + r.box.top - u.top) * uw + x + r.box.left - u.left] = 1;
+      }
+      rs[i] = { kind: a.kind === "line" && b.kind === "line" ? "line" : "graphic", box: u, mask, area: a.area + b.area, group: a.group };
+      rs.splice(j, 1); again = true; break;
+    }
+  }
+  return rs;
 }
 
 const PALETTE: [number, number, number][] = [[230, 25, 75], [0, 130, 200], [60, 180, 75], [245, 130, 48], [145, 30, 180], [0, 160, 160], [170, 110, 40], [128, 0, 0], [0, 0, 128], [128, 128, 0]];
@@ -244,16 +288,19 @@ const DETAIL: Record<DecomposeDetail, string> = {
 /** The user message: the regions listed (positions as shares of the picture), the detail, the wishes. */
 export function classifyRequest(regions: readonly Region[], size: Size, detail: DecomposeDetail, hint = ""): string {
   const pct = (v: number, of: number) => `${Math.round(v / of * 100)}%`;
-  const lines = regions.map(r => `#${r.id} ${KIND_NAME[r.kind]} · 左 ${pct(r.box.left, size.width)} 上 ${pct(r.box.top, size.height)} · 宽 ${pct(rectW(r.box), size.width)} 高 ${pct(rectH(r.box), size.height)}`);
+  // 物体分色 groups as letters A, B, C… in the order they first appear
+  const letters = new Map<number, string>();
+  for (const r of regions) if (r.group && !letters.has(r.group)) letters.set(r.group, String.fromCharCode(65 + letters.size % 26));
+  const lines = regions.map(r => `#${r.id} ${KIND_NAME[r.kind]} · 左 ${pct(r.box.left, size.width)} 上 ${pct(r.box.top, size.height)} · 宽 ${pct(rectW(r.box), size.width)} 高 ${pct(rectH(r.box), size.height)}${r.group ? ` · 物体色 ${letters.get(r.group)}` : ""}`);
   const h = hint.replace(/\s+/g, " ").trim().slice(0, 300);
   return [`附图是要拆层的画面（${size.width}×${size.height} 像素），程序切出的 ${regions.length} 块区域用彩色框标出，编号在框的左上角。`,
-    "区域列表（编号 · 程序猜的类型 · 位置 · 大小，按画面的百分比）：", ...lines, DETAIL[detail], ...(h ? [`用户的补充要求：${h}`] : [])].join("\n");
+    `区域列表（编号 · 程序猜的类型 · 位置 · 大小，按画面的百分比${letters.size ? " · 物体色：另一张图里每个图形被涂成一种颜色，物体色相同的通常是同一个东西" : ""}）：`, ...lines, DETAIL[detail], ...(h ? [`用户的补充要求：${h}`] : [])].join("\n");
 }
 
 /** DeepSeek's grouping as a plan: each part the union of its regions (box and shape, in document
  *  pixels: the regions are in the maps' pixels, which show `area` at `scale` per document pixel);
  *  regions it left out (and didn't skip) become 未分类 parts. Text first, then the graphics. */
-export function parseClassify(value: unknown, regions: readonly Region[], area: Rect, scale: number, size: Size, crop: CropOptions = {}): DecomposePlan {
+export function parseClassify(value: unknown, regions: readonly Region[], area: Rect, scale: number, size: Size, crop: CropOptions = {}, calib?: { width: number; height: number; extent: Uint8Array | null }): DecomposePlan {
   const byId = new Map(regions.map(r => [r.id, r]));
   const v = (value && typeof value === "object" ? value : {}) as { parts?: unknown; skip?: unknown };
   const asId = (x: unknown) => { const n = typeof x === "string" && /^\s*#?\d+\s*$/.test(x) ? Number(x.replace(/[#\s]/g, "")) : x; return typeof n === "number" && Number.isInteger(n) ? n : null; };
@@ -270,6 +317,31 @@ export function parseClassify(value: unknown, regions: readonly Region[], area: 
     groups.push({ name, kind: o.kind === "text" ? "text" : "object", ids, remove: r && r > 0 ? r : Infinity });
   }
   for (const x of Array.isArray(v.skip) ? v.skip : []) { const n = asId(x); if (n !== null) used.add(n); }
+  // 校准 · 并入: a block DeepSeek left out that lies mostly by one of its parts (a stroke cut off, a
+  // bullet, a leaf of the illustration) joins it — text into text, the rest into graphics
+  const L = calib ? Math.max(calib.width, calib.height) : Math.max(...regions.map(r => Math.max(r.box.right, r.box.bottom)), 1);
+  const reach = Math.max(3, Math.round(0.015 * L));
+  const grown = (b: Rect, d: number): Rect => ({ left: b.left - d, top: b.top - d, right: b.right + d, bottom: b.bottom + d });
+  const inside = (x: number, y: number, b: Rect) => x >= b.left && x < b.right && y >= b.top && y < b.bottom;
+  for (const r of regions) {
+    if (used.has(r.id)) continue;
+    let best = -1, bestShare = 0.6;
+    groups.forEach((g, k) => {
+      if (g.unclassified || (g.kind === "text") !== (r.kind === "text")) return;
+      const rs = g.ids.map(n => byId.get(n)!);
+      const sameColour = !!r.group && rs.some(o => o.group === r.group);
+      const boxes = rs.map(o => grown(o.box, sameColour ? 3 * reach : reach));
+      const rw = rectW(r.box);
+      let n = 0, near = 0;
+      for (let y = r.box.top; y < r.box.bottom; y++) for (let x = r.box.left; x < r.box.right; x++) {
+        if (!r.mask[(y - r.box.top) * rw + x - r.box.left]) continue;
+        n++;
+        if (boxes.some(b => inside(x, y, b))) near++;
+      }
+      if (n && near / n > bestShare) { bestShare = near / n; best = k; }
+    });
+    if (best >= 0) { groups[best].ids.push(r.id); used.add(r.id); }
+  }
   for (const r of regions) if (!used.has(r.id)) groups.push({ name: `未分类 #${r.id}`, kind: r.kind === "text" ? "text" : "object", ids: [r.id], remove: Infinity, unclassified: true });
 
   const toDoc = (b: Rect): Rect => ({
@@ -279,14 +351,55 @@ export function parseClassify(value: unknown, regions: readonly Region[], area: 
   const ordered = [...groups.filter(g => g.kind === "text"), ...groups.filter(g => g.kind !== "text")];
   const used2 = new Map<string, number>();
   const parts: Omit<DecomposePart, "remove">[] = [], rank: number[] = [];
-  for (const g of ordered) {
+  // each part's shape: its blocks together …
+  const shapes = ordered.map(g => {
     const rs = g.ids.map(n => byId.get(n)!);
     const b = rs.map(r => r.box).reduce(union);
-    const bw = rectW(b), bh = rectH(b), data = new Uint8Array(bw * bh);
+    const bw = rectW(b), data = new Uint8Array(bw * rectH(b));
     for (const r of rs) {
       const rw = rectW(r.box);
       for (let y = 0; y < rectH(r.box); y++) for (let x = 0; x < rw; x++) if (r.mask[y * rw + x]) data[(y + r.box.top - b.top) * bw + x + r.box.left - b.left] = 255;
     }
+    return { b, data };
+  });
+  // … then 校准 · 补边: grown a pixel at a time into the 黑色剪影 (everything's full extent), a few
+  // pixels for text and more for graphics, never into another part (an edge a block left out)
+  if (calib?.extent) {
+    const W = calib.width, Hh = calib.height, own = new Int16Array(W * Hh);
+    shapes.forEach((sh, k) => {
+      const bw = rectW(sh.b);
+      for (let y = sh.b.top; y < sh.b.bottom; y++) for (let x = sh.b.left; x < sh.b.right; x++) if (sh.data[(y - sh.b.top) * bw + x - sh.b.left]) own[y * W + x] = k + 1;
+    });
+    shapes.forEach((sh, k) => {
+      const steps = ordered[k].kind === "text" ? 2 : Math.max(3, Math.round(0.012 * L));
+      const g = { left: Math.max(0, sh.b.left - steps), top: Math.max(0, sh.b.top - steps), right: Math.min(W, sh.b.right + steps), bottom: Math.min(Hh, sh.b.bottom + steps) };
+      const gw = rectW(g), gh = rectH(g);
+      let m = new Uint8Array(gw * gh);
+      const bw = rectW(sh.b);
+      for (let y = sh.b.top; y < sh.b.bottom; y++) for (let x = sh.b.left; x < sh.b.right; x++) if (sh.data[(y - sh.b.top) * bw + x - sh.b.left]) m[(y - g.top) * gw + x - g.left] = 1;
+      for (let s = 0; s < steps; s++) {
+        const next = m.slice();
+        let added = 0;
+        for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+          const i = y * gw + x;
+          if (m[i]) continue;
+          const gi = (y + g.top) * W + x + g.left;
+          if (!calib.extent![gi] || own[gi] && own[gi] !== k + 1) continue;
+          if (x > 0 && m[i - 1] || x < gw - 1 && m[i + 1] || y > 0 && m[i - gw] || y < gh - 1 && m[i + gw]) { next[i] = 1; added++; }
+        }
+        m = next;
+        if (!added) break;
+      }
+      let l = gw, t = gh, r = 0, b = 0;
+      for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) if (m[y * gw + x]) { l = Math.min(l, x); t = Math.min(t, y); r = Math.max(r, x + 1); b = Math.max(b, y + 1); }
+      if (r <= l) return;
+      const nb = { left: g.left + l, top: g.top + t, right: g.left + r, bottom: g.top + b }, nw = r - l, data = new Uint8Array(nw * (b - t));
+      for (let y = t; y < b; y++) for (let x = l; x < r; x++) if (m[y * gw + x]) data[(y - t) * nw + x - l] = 255;
+      shapes[k] = { b: nb, data };
+    });
+  }
+  for (const [k, g] of ordered.entries()) {
+    const { b, data } = shapes[k], bw = rectW(b), bh = rectH(b);
     const raw = toDoc(b);
     if (rectW(raw) < 2 || rectH(raw) < 2) { dropped.push(`「${g.name}」太小`); continue; }
     let name = g.name;

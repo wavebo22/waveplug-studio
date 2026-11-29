@@ -133,3 +133,28 @@ test("分区图漏画了东西也照样采用（只看画的东西在不在原�
   assert.ok(rs.some(r => r.kind === "missed" && r.box.left <= 25 && r.box.right >= 195 && r.box.top <= 405), JSON.stringify(rs.map(r => [r.kind, r.box])));
   assert.equal(rs.filter(r => r.kind === "text").length, 1);
 });
+
+test("校准：物体分色同色又靠近的图形合成一块；没归类但紧挨着部分的块并进去；按剪影把漏掉的边补上", async () => {
+  const { segmentMasks, parseClassify } = await import("../src/core/assistant/regions.ts");
+  const { colourGroups } = await import("../src/core/image/qwenMaps.ts");
+  const a = (x: number, y: number) => inR(x, y, 40, 40, 100, 100), b = (x: number, y: number) => inR(x, y, 112, 40, 160, 100), c = (x: number, y: number) => inR(x, y, 250, 40, 300, 100);
+  const fg = new Uint8Array(W * H), text = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (a(x, y) || b(x, y) || c(x, y)) fg[y * W + x] = 1;
+  // a and b one colour (red), c another (blue)
+  const inst = colourGroups(pic((x, y) => a(x, y) || b(x, y) ? [220, 20, 20] : c(x, y) ? [20, 40, 220] : null), fg);
+  const rs = segmentMasks(W, H, { text, fg, textOnly: null, artOnly: null, missed: null, instance: inst });
+  assert.equal(rs.length, 2, JSON.stringify(rs.map(r => r.box)));
+  assert.deepEqual(rs.find(r => r.box.left === 40)!.box, { left: 40, top: 40, right: 160, bottom: 100 });
+  // a bit of c left out by DeepSeek beside the part, and the silhouette reaching 6 px past c's left edge
+  const extra = { id: 9, kind: "graphic" as const, box: { left: 302, top: 60, right: 306, bottom: 70 }, mask: new Uint8Array(40).fill(1), area: 40 };
+  const all = [...rs, extra];
+  const extent = new Uint8Array(W * H);
+  for (let y = 40; y < 100; y++) for (let x = 244; x < 300; x++) extent[y * W + x] = 1;
+  const cId = rs.find(r => r.box.left === 250)!.id;
+  const plan = parseClassify({ parts: [{ name: "蓝色图形", kind: "object", ids: [cId], remove: 1 }], skip: rs.filter(r => r.id !== cId).map(r => r.id) }, all, { left: 0, top: 0, right: W, bottom: H }, 1, { width: W, height: H }, {}, { width: W, height: H, extent });
+  const p = plan.parts.find(q => q.name === "蓝色图形")!;
+  assert.ok(p.regions!.includes(9), "紧挨着的块并进来了");
+  assert.equal(p.raw.left, 244, "按剪影往左补了 6 像素");
+  assert.ok(p.raw.right >= 306);
+  assert.ok(!plan.parts.some(q => q.unclassified));
+});

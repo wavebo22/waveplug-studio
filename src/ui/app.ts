@@ -26,7 +26,7 @@ import { every, h, icon, listen, replace } from "./dom.ts";
 import { encodePng } from "../core/image/png.ts";
 import { downscale, fullSelection, onWhite } from "../core/image/compose.ts";
 import { cutText, maskOver } from "../core/image/textCut.ts";
-import { frameOnScreen } from "../core/overlay/hoverFrame.ts";
+import { frameKey, frameOnScreen } from "../core/overlay/hoverFrame.ts";
 import type { CanvasView } from "../core/overlay/protocol.ts";
 import { dilate } from "../core/assistant/regions.ts";
 import type { CutPart } from "./aiDecompose.ts";
@@ -2256,17 +2256,36 @@ export function mountApp(root: HTMLElement, svc: Services) {
     }
   }
 
-  /** AI 拆层 · 悬停: the part's range framed on the canvas (the canvas view read at most every 1.5 s) */
-  let frameView: { docId: number; view: CanvasView | null; at: number } | null = null, frameSeq = 0;
-  async function decomposeFrame(docId: number, rect: Rect | null) {
-    const my = ++frameSeq;
-    if (!rect || !overlay) { overlay?.hoverFrame(null); return; }
-    if (!frameView || frameView.docId !== docId || Date.now() - frameView.at > 1500) {
-      const view = svc.host.canvasView ? await svc.host.canvasView(docId).catch(() => null) : null;
-      frameView = { docId, view, at: Date.now() };
+  /** AI 拆层 · 悬停 / 选中: the part's range framed on the canvas. While a frame is up the canvas view is
+   *  read again every FOLLOW_MS and the frame moved with it (zooming, scrolling, resizing the window). */
+  const FOLLOW_MS = 300;
+  let frameWant: { docId: number; rect: Rect } | null = null, frameSentKey = "", frameTimer: ReturnType<typeof setTimeout> | null = null, frameBusy = false;
+  let frameLast: { docId: number; view: CanvasView } | null = null;
+  const sendDecomposeFrame = (rect: Rect, view: CanvasView) => {
+    const f = frameOnScreen(rect, view), key = frameKey(f);
+    if (key !== frameSentKey) { frameSentKey = key; overlay?.hoverFrame(f); }
+  };
+  async function frameTick() {
+    frameTimer = null;
+    const want = frameWant;
+    if (!want || !overlay) return;
+    if (!frameBusy && svc.host.canvasView) {
+      frameBusy = true;
+      try {
+        const view = await svc.host.canvasView(want.docId).catch(() => null);
+        if (view) frameLast = { docId: want.docId, view };
+        // the rect may have changed meanwhile (a drag): the newest one with the newest view
+        if (frameWant && view && frameWant.docId === want.docId) sendDecomposeFrame(frameWant.rect, view);
+      } finally { frameBusy = false; }
     }
-    if (my !== frameSeq) return;
-    overlay.hoverFrame(frameView.view ? frameOnScreen(rect, frameView.view) : null);
+    if (frameWant) frameTimer = setTimeout(() => void frameTick(), FOLLOW_MS);
+  }
+  function decomposeFrame(docId: number, rect: Rect | null) {
+    frameWant = rect && overlay ? { docId, rect } : null;
+    if (!frameWant) { if (frameSentKey) { frameSentKey = ""; overlay?.hoverFrame(null); } if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; } return; }
+    // the view last read moves the frame at once (a drag), the next read corrects it
+    if (frameLast?.docId === docId) sendDecomposeFrame(rect!, frameLast.view);
+    if (!frameTimer && !frameBusy) void frameTick();
   }
 
   async function cancel() {

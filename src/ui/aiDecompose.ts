@@ -6,7 +6,7 @@
 import { DEEPSEEK_VISION_MODEL, deepseekJson } from "../core/assistant/deepseek.ts";
 import {
   DECOMPOSE_SYSTEM, type DecomposeDetail, type DecomposePass, type DecomposePlan, combineAnswers, REFINE_BATCH, REFINE_MAX_PIXELS, REFINE_SYSTEM, applyRefine,
-  alignTextParts, decomposeRequest, isDecomposeDetail, parseDecomposeAnswer, refineRegion, refineRequest, visionSize, withManualBox,
+  alignTextParts, cropFor, decomposeRequest, isDecomposeDetail, parseDecomposeAnswer, refineRegion, refineRequest, visionSize, withManualBox,
 } from "../core/assistant/decompose.ts";
 import { inkMap } from "../core/image/textAlign.ts";
 import { type MapSet, QWEN_MAPS, combineMaps } from "../core/image/qwenMaps.ts";
@@ -239,7 +239,7 @@ export function createAiDecompose(d: AiDecomposeDeps) {
             const numbered = dataUrl(drawRegions(px, regions));
             gallery.push({ title: "编号图", detail: `程序分出的 ${regions.length} 块，交给 DeepSeek 辨认的就是这张`, src: numbered, used: true });
             const value = await ask(CLASSIFY_SYSTEM, classifyRequest(regions, pxSize, detail, hint.value), [numbered]);
-            plan = parseClassify(value, regions, area, px.width / (area.right - area.left), size);
+            plan = parseClassify(value, regions, area, px.width / (area.right - area.left), size, {}, { width: px.width, height: px.height, extent: q.extent });
             const loose = plan.parts.filter(p => p.unclassified).length;
             log("info", "decompose classify", JSON.stringify({ doc: doc.name, regions: regions.map(r => [r.id, r.kind, r.box]), parts: plan.parts.map(p => [p.name, p.kind, p.regions, p.raw]), dropped: plan.dropped, answer: JSON.stringify(value).slice(0, 4000) }));
             if (loose) notes.push(`${loose} 块 DeepSeek 没有归类（标「未分类」，没有勾选）：要的话勾上它`);
@@ -315,6 +315,52 @@ export function createAiDecompose(d: AiDecomposeDeps) {
     render();
   }
 
+  // ── 变形框: the chosen part's box with eight handles on the thumbnail; dragging a handle moves that
+  // edge (a corner both), dragging inside moves the box; the canvas frame follows while dragging ──
+  type Grip = "move" | "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+  let drag: { i: number; grip: Grip; x: number; y: number; from: Rect; scale: number; now: Rect } | null = null, editEl: HTMLElement | null = null;
+  function beginDrag(e: MouseEvent, i: number, grip: Grip) {
+    const r = result;
+    if (!r || cutting || e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    const scale = (r.area.right - r.area.left) / Math.max(1, view.clientWidth);
+    drag = { i, grip, x: e.clientX, y: e.clientY, from: { ...r.plan.parts[i].box }, scale, now: { ...r.plan.parts[i].box } };
+    window.addEventListener("mousemove", dragMove);
+    window.addEventListener("mouseup", dragEnd);
+  }
+  function dragMove(e: MouseEvent) {
+    const r = result;
+    if (!drag || !r) return;
+    const dx = (e.clientX - drag.x) * drag.scale, dy = (e.clientY - drag.y) * drag.scale, g = drag.grip, f = drag.from;
+    let { left, top, right, bottom } = f;
+    if (g === "move") {
+      const w = right - left, hh = bottom - top;
+      left = Math.max(0, Math.min(r.size.width - w, left + dx)); top = Math.max(0, Math.min(r.size.height - hh, top + dy));
+      right = left + w; bottom = top + hh;
+    } else {
+      if (g.includes("w")) left = Math.max(0, Math.min(right - 4, left + dx));
+      if (g.includes("e")) right = Math.min(r.size.width, Math.max(left + 4, right + dx));
+      if (g.includes("n")) top = Math.max(0, Math.min(bottom - 4, top + dy));
+      if (g.includes("s")) bottom = Math.min(r.size.height, Math.max(top + 4, bottom + dy));
+    }
+    drag.now = { left: Math.round(left), top: Math.round(top), right: Math.round(right), bottom: Math.round(bottom) };
+    if (editEl) editEl.setAttribute("style", boxStyle(drag.now, r.area, drag.i % COLORS));
+    d.frame?.(r.docId, drag.now);
+  }
+  function dragEnd() {
+    window.removeEventListener("mousemove", dragMove);
+    window.removeEventListener("mouseup", dragEnd);
+    const r = result, dr = drag;
+    drag = null;
+    if (!r || !dr) return;
+    const p = r.plan.parts[dr.i], b = dr.now;
+    if (b.left !== p.box.left || b.top !== p.box.top || b.right !== p.box.right || b.bottom !== p.box.bottom) {
+      r.plan.parts[dr.i] = { ...p, box: b, crop: cropFor(b, r.size), manual: true };
+      d.status(`「${p.name}」的范围改成了 ${b.right - b.left}×${b.bottom - b.top}`, "ok");
+    }
+    render();
+  }
+
   const pct = (v: number, of: number) => `${(v / of * 100).toFixed(2)}%`;
   const boxStyle = (r: Rect, a: Rect, c: number) => {
     const w = a.right - a.left, hh = a.bottom - a.top;
@@ -353,9 +399,12 @@ export function createAiDecompose(d: AiDecomposeDeps) {
     // 悬停一项（列表行或缩略图上的框）：面板里加亮它的框，画布上也框出它的范围；双击：在 PS 里建立选区
     let rows: HTMLElement[] = [];
     const hover = (i: number | null) => {
+      if (drag) return;
       boxes.forEach((b, k) => b.classList.toggle("on", k === i || shown?.i === k));
       rows.forEach((row, k) => row.classList.toggle("hover", k === i));
-      d.frame?.(r.docId, i === null ? null : r.plan.parts[i].raw);
+      // off every part: the chosen one keeps its frame
+      const at = i ?? shown?.i ?? null;
+      d.frame?.(r.docId, at === null ? null : r.plan.parts[at].box);
     };
     const pointAt = (el: HTMLElement, i: number) => {
       el.addEventListener("mouseenter", () => hover(i));
@@ -363,13 +412,22 @@ export function createAiDecompose(d: AiDecomposeDeps) {
       el.addEventListener("dblclick", e => { e.stopPropagation(); void select(i, false); });
       return el;
     };
-    const boxes = r.plan.parts.map((p, i) => pointAt(h("div", { class: "dc-box" + (shown?.i === i ? " on" : ""), style: boxStyle(p.raw, r.area, i % COLORS), title: `${i + 1} ${p.name}：双击在 PS 里选中它的范围`, onClick: () => { shown = { i, crop: false }; render(); } }, h("span", { class: "dc-num" }, String(i + 1))), i));
+    const boxes = r.plan.parts.map((p, i) => pointAt(h("div", { class: "dc-box" + (shown?.i === i ? " on" : ""), style: boxStyle(p.box, r.area, i % COLORS), title: `${i + 1} ${p.name}：单击调整范围，双击在 PS 里选中它的范围`, onClick: () => { shown = { i, crop: false }; render(); } }, h("span", { class: "dc-num" }, String(i + 1))), i));
     const s = shown && r.plan.parts[shown.i];
+    const si = shown?.i ?? -1;
+    const grips: Grip[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+    editEl = s ? h("div", { class: "dc-edit", style: boxStyle(s.box, r.area, si % COLORS), title: "拖锚点改大小，拖中间移动；双击在 PS 里选中这个范围" },
+      ...grips.map(g => { const el = h("div", { class: `dc-grip dc-grip-${g}` }); el.addEventListener("mousedown", e => beginDrag(e as MouseEvent, si, g)); return el; })) : null;
+    if (editEl) {
+      editEl.addEventListener("mousedown", e => beginDrag(e as MouseEvent, si, "move"));
+      editEl.addEventListener("dblclick", e => { e.stopPropagation(); void select(si, false); });
+    }
     // the big ones first, so a small box lying on a big one is on top (and gets the pointer)
     const area = (k: number) => (r.plan.parts[k].raw.right - r.plan.parts[k].raw.left) * (r.plan.parts[k].raw.bottom - r.plan.parts[k].raw.top);
     const order = boxes.map((_, k) => k).sort((a, b) => area(b) - area(a));
-    replace(view, h("img", { class: "dc-thumb", src: r.thumb }), ...order.map(k => boxes[k]),
-      s ? h("div", { class: "dc-box crop", style: boxStyle(s.crop, r.area, shown!.i % COLORS) }) : null);
+    replace(view, h("img", { class: "dc-thumb", src: r.thumb }), ...order.map(k => boxes[k]), editEl);
+    // the chosen part stays framed on the canvas
+    if (s && !drag) d.frame?.(r.docId, s.box);
     list.hidden = !r.plan.parts.length;
     rows = r.plan.parts.map((p, i) => {
       const row = h("div", { class: "dc-row" + (shown?.i === i ? " on" : ""), title: "鼠标停在这一行：画布上框出它的范围；双击：在 PS 里选中它的范围",
@@ -379,7 +437,7 @@ export function createAiDecompose(d: AiDecomposeDeps) {
         h("span", { class: "dc-name" }, p.name),
         p.kind === "text" ? h("span", { class: "dc-tag" }, "文字") : null,
         h("span", { class: "dc-tag", title: "去除顺序：同一类里按这个顺序一个一个从原图上去掉" }, `去除 ${p.remove}`),
-        p.manual ? h("span", { class: "dc-tag", title: "范围是你用 PS 选区设定的" }, "手动")
+        p.manual ? h("span", { class: "dc-tag", title: "范围是你手动调整的（拖了变形框，或用了 PS 选区）" }, "手动")
           : p.unclassified ? h("span", { class: "dc-tag warn", title: "程序切出了这一块，但 DeepSeek 没有说它是什么：要拆就勾上（名字可以不管）" }, "未分类")
           : p.aligned === false ? h("span", { class: "dc-tag warn", title: "画面上没找到和它对得上的文字位置，框是 DeepSeek 估的，可能不准：点一下它，在 PS 里框好范围，再点「用选区作为范围」" }, "未校准") : null,
         p.refined === false ? h("span", { class: "dc-tag", title: "放大细化时没找到它，框是第一次看整个画面时估的，可能不准" }, "未细化") : null);

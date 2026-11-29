@@ -17,13 +17,17 @@ export const QWEN_BLACK_PROMPT = "保持画面中所有元素的位置、大小�
 export const QWEN_TEXT_ONLY_PROMPT = "保持画面中所有文字的位置、大小、形状完全不变，不要移动、缩放或重画任何文字。删除画面中文字以外的所有东西（插画、照片、印章、图标、圆点、线条、色块、纸张纹理、背景），全部填充为纯白色。把所有文字（标题、标语、价格数字和¥符号、正文小字、竖排文字、地址）改成纯黑色。不要添加新的东西。";
 export const QWEN_ART_ONLY_PROMPT = "保持画面中所有图形的位置、大小、形状和颜色完全不变，不要移动、缩放或重画任何东西。删除画面中所有的文字（标题、标语、价格数字和¥符号、正文小字、竖排文字、地址），删除背景（纸张纹理、底色、色块、桌面、阴影），全部填充为纯白色。插画、印章、圆点、图标、竖线、虚线都保留原来的颜色；原本是白色或很浅的图形（如烟雾、热气）改成浅灰色，让它在白底上看得见。不要添加新的东西。";
 
-export type MapKey = "magenta" | "black" | "textOnly" | "artOnly";
-/** the 分区图, in the order they are made: each one picture of the whole area by one rule */
+export const QWEN_INSTANCE_PROMPT = "保持画面中所有元素的位置、大小和形状完全不变，不要移动、缩放或重画。删除画面中所有的文字，背景（纸张纹理、底色、色块、桌面）全部填充为纯白色。把每一个独立的图形整体涂满一种纯色：一整幅插画（连同上面的烟雾、果子、器物）算一个，每个印章、每个图标、每个圆点、每条装饰线各算一个。同一个图形内部只用一种颜色，不同的图形用差别很大的颜色（红、绿、蓝、黄、紫、青、橙、棕……）。不要保留纹理、细节和阴影，不要添加新的东西。";
+export const QWEN_SILHOUETTE_PROMPT = "保持画面中所有元素的位置、大小、形状完全不变，不要移动、缩放或重画。把背景（纸张纹理、底色、色块、桌面）全部去掉，填充为纯白色。把画面里每一个不是背景的东西（所有文字、插画、照片、印章、图标、线条、烟雾、热气、投影）都整体涂成纯黑色的实心剪影，很淡、很细、半透明的部分也要涂黑，边缘要完整，不要漏掉任何一部分。不要添加新的东西。";
+
+export type MapKey = "magenta" | "artOnly" | "instance" | "silhouette" | "black" | "textOnly";
+/** the 分区图, in the order they are made: each one picture of the whole area by a rule unlike the
+ *  others' (two that differ little told nothing new, 11-29) */
 export const QWEN_MAPS: { key: MapKey; name: string; rule: string; prompt: string }[] = [
-  { key: "magenta", name: "文字品红", rule: "白底，文字品红，图形原色：找文字", prompt: QWEN_TEXT_PROMPT },
-  { key: "black", name: "文字黑色", rule: "白底，文字黑色，图形原色：补全图形", prompt: QWEN_BLACK_PROMPT },
-  { key: "textOnly", name: "只留文字", rule: "只留文字（黑色）：确认哪些是字", prompt: QWEN_TEXT_ONLY_PROMPT },
-  { key: "artOnly", name: "只留图形", rule: "只留图形（原色）：确认哪些是图形", prompt: QWEN_ART_ONLY_PROMPT },
+  { key: "magenta", name: "文字品红", rule: "白底，文字品红，图形原色：找出文字", prompt: QWEN_TEXT_PROMPT },
+  { key: "artOnly", name: "只留图形", rule: "删掉文字，图形原色：确认哪些是图形", prompt: QWEN_ART_ONLY_PROMPT },
+  { key: "instance", name: "物体分色", rule: "每个图形整体一种纯色：哪些块是同一个东西", prompt: QWEN_INSTANCE_PROMPT },
+  { key: "silhouette", name: "黑色剪影", rule: "所有东西涂成实心黑影：补全淡的、细的边", prompt: QWEN_SILHOUETTE_PROMPT },
 ];
 export type MapSet = Partial<Record<MapKey, Pixels | null>>;
 
@@ -107,6 +111,10 @@ export interface CombinedMaps {
   /** per used extra picture, its not-white (for telling a seal from text) */
   textOnly: Uint8Array | null;
   artOnly: Uint8Array | null;
+  /** 物体分色 when used: per pixel a colour group (0: none / white), the same number for one object */
+  instance: Uint8Array | null;
+  /** 黑色剪影 (and the other pictures' not-white) when used: everything's full extent, for 补边 */
+  extent: Uint8Array | null;
   /** how much of the original 1 + 2 show (for the log), and whether 文字品红 lies on the original
    *  (ok: the maps are used at all) */
   agree: number;
@@ -131,12 +139,16 @@ export function combineMaps(maps: MapSet, original: InkMap): CombinedMaps {
   const mag = textMask(maps.magenta), magFg = foregroundMask(maps.magenta);
   const ok = use("magenta", filled(mag) ? mag : magFg);
   const fgOf = (key: MapKey) => { const p = maps[key]; if (!p) return null; const fg = foregroundMask(p); return use(key, fg) ? fg : null; };
-  const black = fgOf("black"), textOnly = fgOf("textOnly"), artOnly = fgOf("artOnly");
+  const black = fgOf("black"), textOnly = fgOf("textOnly"), artOnly = fgOf("artOnly"), inst = fgOf("instance"), sil = fgOf("silhouette");
   const text = mag, fg = magFg.slice();
   for (let i = 0; i < w * h; i++) {
-    if (black?.[i] || artOnly?.[i]) fg[i] = 1;
+    if (black?.[i] || artOnly?.[i] || inst?.[i]) fg[i] = 1;
     if (textOnly?.[i]) { text[i] = 1; fg[i] = 1; }
   }
+  const instance = inst && maps.instance ? colourGroups(maps.instance, inst) : null;
+  // the full extent: the silhouette, and whatever any used picture shows
+  let extent: Uint8Array | null = null;
+  if (sil) { extent = fg.slice(); for (let i = 0; i < w * h; i++) if (sil[i]) extent[i] = 1; }
   const agree = coverage(original.ink, fg, w, h, 3);
   // what the original has and no picture shows, a few pixels off the shown parts
   const W1 = w + 1, sum = new Uint32Array(W1 * (h + 1)), r = 4;
@@ -147,7 +159,22 @@ export function combineMaps(maps: MapSet, original: InkMap): CombinedMaps {
     const t = Math.max(0, y - r), b = Math.min(h, y + r + 1), l = Math.max(0, x - r), rr = Math.min(w, x + r + 1);
     if (sum[b * W1 + rr] - sum[t * W1 + rr] - sum[b * W1 + l] + sum[t * W1 + l] === 0) missed[y * w + x] = 1;
   }
-  return { text, fg, textOnly, artOnly, agree, ok, checks, missed };
+  return { text, fg, textOnly, artOnly, instance, extent, agree, ok, checks, missed };
+}
+
+/** 物体分色's colours as groups: each saturated pixel by its hue (24 steps), dark / grey ones by
+ *  brightness; 0 where nothing is. */
+export function colourGroups(p: Pixels, fg: Uint8Array): Uint8Array {
+  const out = new Uint8Array(p.width * p.height);
+  for (let i = 0; i < out.length; i++) {
+    if (!fg[i]) continue;
+    const [r, g, b] = px(p, i), mx = Math.max(r, g, b), mn = Math.min(r, g, b), c = mx - mn;
+    if (c < 40) { out[i] = 200 + Math.min(3, Math.floor(mx / 64)); continue; }
+    let hue = mx === r ? ((g - b) / c) % 6 : mx === g ? (b - r) / c + 2 : (r - g) / c + 4;
+    if (hue < 0) hue += 6;
+    out[i] = 1 + Math.floor(hue * 4) % 24;
+  }
+  return out;
 }
 
 /** The text and graphics ink maps from the two pictures (same size as `original`, the original's

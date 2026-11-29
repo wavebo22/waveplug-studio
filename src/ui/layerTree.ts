@@ -140,6 +140,8 @@ const VCHIP_W = 78;
 const FRAME_DELAY = 40;
 /** the canvas view (zoom, scroll) is read again after this long while the pointer stays on the list */
 const FRAME_VIEW_MS = 1000;
+/** how often a frame on the canvas checks where the canvas is now (it follows zoom and scrolling) */
+const FRAME_FOLLOW_MS = 300;
 /** A thumbnail: always a small picture (at most 48 px, never more than 4 : 1), the layer's content
  *  or a mask's whole canvas — see core/layers/thumbs.ts thumbArea / frameThumb */
 const thumbImg = (src: string) => h("div", { class: "lt-pic", style: `background-image: url("${src}")` });
@@ -429,6 +431,7 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
   // The bounds come from the list's own read; the canvas view is one property read, reused while the
   // pointer stays on the list. Only the newest hovered row counts, so a fast sweep queues nothing.
   let frameId: number | null = null, frameTimer: ReturnType<typeof setTimeout> | null = null, frameSent = "";
+  let followTimer: ReturnType<typeof setTimeout> | null = null;
   /** the canvas view last read (null: the read failed, minimised …), kept FRAME_VIEW_MS either way:
    *  a failed read retried on every row of a quick sweep kept Photoshop busy */
   let frameView: { docId: number; view: CanvasView | null; at: number } | null = null;
@@ -507,6 +510,7 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
   /** takes the frame away at once (nothing waits for a read in flight) */
   const hideFrame = () => {
     if (frameTimer) { clearTimeout(frameTimer); frameTimer = null; }
+    if (followTimer) { clearTimeout(followTimer); followTimer = null; }
     frameId = null;
     clearTint();
     sendFrame(null);
@@ -536,6 +540,18 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
       if (frameKey(f) !== frameSent) { clearTint(); sendFrame(null); }
       tintAt(id, d, v, f);
     } else { clearTint(); sendFrame(f); }
+    followFrame(id);
+  };
+  // 跟随画面: while a frame is up, the canvas view is read again every FRAME_FOLLOW_MS and the frame
+  // moved with it (zooming or scrolling the canvas under a still pointer)
+  const followFrame = (id: number) => {
+    if (followTimer) clearTimeout(followTimer);
+    followTimer = setTimeout(() => {
+      followTimer = null;
+      if (frameId !== id || drag || docId === null) return;
+      frameView = null;
+      void drawFrame(id);
+    }, FRAME_FOLLOW_MS);
   };
   /** when the pointer last really moved over the list (a row sliding under a still pointer, as the
    *  list scrolls, fires mouseover too: that is no hover) */
