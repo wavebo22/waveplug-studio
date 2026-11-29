@@ -272,6 +272,15 @@ export function mountApp(root: HTMLElement, svc: Services) {
   const modeEl = h("div", { class: "seg" }, ...modeBtns);
   // 生成 (the AI modes above) | 工具 (Photoshop layer tools, no ComfyUI)
   const toolsView = createToolsView(svc.tools, (text, kind) => setStatus(text, kind));
+  // AI 拆层 · 画布上的框和画布拆层的状态 (decomposeFrame / decomposeBoard, further down): declared
+  // before the card is made, which draws (and so asks for them) at once
+  const FOLLOW_MS = 300;
+  let frameWant: { docId: number; rect: Rect } | null = null, frameSentKey = "", frameTimer: ReturnType<typeof setTimeout> | null = null, frameBusy = false;
+  let frameLast: { docId: number; view: CanvasView } | null = null;
+  type BoardPart = { rect: Rect; label: string; color: string; dim: boolean };
+  let boardWant: { docId: number; parts: BoardPart[]; active: number | null } | null = null, boardKey = "", boardTimer: ReturnType<typeof setTimeout> | null = null, boardBusy = false;
+  let boardView: { docId: number; view: CanvasView } | null = null;
+  let boardInput: ((e: { action: string; index: number; rect?: Rect }) => void) | null = null;
   // AI 拆层（试验）: first card of the 工具 page, when DeepSeek can be reached (aiDecompose.ts)
   if (svc.aiFetch) {
     const decompose = createAiDecompose({ host: svc.host, fetch: svc.aiFetch, key: () => settings.deepseekKey ?? "", status: (text, kind) => setStatus(text, kind),
@@ -2265,16 +2274,13 @@ export function mountApp(root: HTMLElement, svc: Services) {
 
   /** AI 拆层 · 悬停 / 选中: the part's range framed on the canvas. While a frame is up the canvas view is
    *  read again every FOLLOW_MS and the frame moved with it (zooming, scrolling, resizing the window). */
-  const FOLLOW_MS = 300;
-  let frameWant: { docId: number; rect: Rect } | null = null, frameSentKey = "", frameTimer: ReturnType<typeof setTimeout> | null = null, frameBusy = false;
-  let frameLast: { docId: number; view: CanvasView } | null = null;
-  const sendDecomposeFrame = (rect: Rect, view: CanvasView) => {
+  function sendDecomposeFrame(rect: Rect, view: CanvasView) {
     // only on its own document, while that is the one in front
     const doc = svc.host.activeDoc();
     // (not cut to the picture: a part reaching past the canvas shows where it is)
     const f = doc && doc.id === frameWant?.docId ? frameOnScreen(rect, view) : null, key = frameKey(f);
     if (key !== frameSentKey) { frameSentKey = key; overlay?.hoverFrame(f); }
-  };
+  }
   async function frameTick() {
     frameTimer = null;
     const want = frameWant;
@@ -2300,11 +2306,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
 
   /** 画布拆层: the parts drawn on the canvas by the helper (board.rs), following the canvas like the
    *  frame (the view read again every FOLLOW_MS); only on their own document while it is in front. */
-  type BoardPart = { rect: Rect; label: string; color: string; dim: boolean };
-  let boardWant: { docId: number; parts: BoardPart[]; active: number | null } | null = null, boardKey = "", boardTimer: ReturnType<typeof setTimeout> | null = null, boardBusy = false;
-  let boardView: { docId: number; view: CanvasView } | null = null;
-  let boardInput: ((e: { action: string; index: number; rect?: Rect }) => void) | null = null;
-  const sendBoard = () => {
+  function sendBoard() {
     const doc = svc.host.activeDoc(), want = boardWant, v = boardView;
     const msg = want && v && doc && doc.id === want.docId && v.docId === want.docId
       ? { parts: want.parts.map((p, i) => ({ id: i + 1, rect: docToScreen(p.rect, v.view), label: p.label, color: p.color, dim: p.dim })), clip: v.view.view, active: want.active === null ? null : want.active + 1 }
@@ -2313,7 +2315,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
     if (key === boardKey) return;
     boardKey = key;
     overlay?.decomposeBoard(msg);
-  };
+  }
   async function boardTick() {
     boardTimer = null;
     const want = boardWant;
