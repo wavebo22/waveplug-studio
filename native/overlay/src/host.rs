@@ -288,6 +288,8 @@ fn on_disconnect() {
     // Ctrl+F goes back to Photoshop: nothing would do the paste
     crate::hotkey::set(false);
     crate::frame::set(None, None);
+    // the 画布拆层 board too: a reloaded panel knows nothing of it
+    crate::board::set(None);
     crate::menu::close(None);
     crate::monitor::set(false, None);
     crate::monitor::set_bar(None);

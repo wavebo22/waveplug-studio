@@ -210,6 +210,8 @@ export function connectOverlay(opts: { launch?: () => Promise<string | null>; au
       if (monitor) send({ type: "monitor", ...monitor });
       // Ctrl+F = 原位粘贴 while this plugin is connected (the helper turns it off when it goes)
       send({ type: "hotkeys", on: true });
+      // a 画布拆层 board left by the panel before a reload: this panel has none (yet)
+      send({ type: "decompose-board", parts: [] });
       barSent = "";
       if (hangGuard) send(hangGuard);
       if (appSettings) { appSettingsSent = JSON.stringify(appSettings); send({ type: "app-settings", settings: appSettings }); }
