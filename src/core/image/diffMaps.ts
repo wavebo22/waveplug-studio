@@ -7,8 +7,10 @@
 //   1. 去掉文字  → what changed is the text
 //   2. 只留背景  → what changed is everything (the full extent, for 补边 and for what the others missed)
 //   3. 去掉图形  → what changed is the graphics (a block 1 and 3 both removed is a graphic: a seal)
-//   4. 物体分色  → each graphic one bright colour (no white / grey / black): which pieces are one thing,
-//      read only where 1–3 found something
+//   4. 前景主体  → only the front objects kept, each one bright colour (no white / grey / black): which
+//      graphics are in front and which behind (an arch of trees, a skyline, panels: 春分 11-29, the vase
+//      and the trees behind it came out one region), and which pieces are one thing. Read only where
+//      1–3 found something; it is checked against them, not the ink (a filled vase is not ink inside)
 // Each picture is first moved back by its whole-picture shift (found by comparing it with the
 // original), the comparison takes the best match within a couple of pixels (Qwen's redraw is never
 // exact) and its threshold from the picture's own noise. Pure (tests/diff_maps.test.ts).
@@ -21,14 +23,14 @@ const KEEP = "不要移动、缩放、重画任何保留的东西，保留部分
 export const QWEN_NO_TEXT_PROMPT = "删除画面中所有的文字：标题、书法字、标语、价格数字和¥符号、正文小字、竖排文字、地址、英文和拼音，一个字都不要留。删掉的地方用它周围的背景（纸张纹理、底色、渐变、色块、插画）自然补全，看不出痕迹。文字以外的所有东西（插画、照片、器物、印章、图标、圆点、线条、烟雾、背景）都保留。" + KEEP;
 export const QWEN_PLATE_PROMPT = "删除画面中除了背景以外的所有东西：所有文字、插画、照片、器物、食物、植物、人物、印章、图标、logo、圆点、装饰线、竖线、虚线、边框、烟雾、热气和投影，很淡、很细、半透明的部分也要删干净。删掉的地方用周围的背景（纸张纹理、底色、渐变、色块）自然补全，看不出痕迹，最后只剩下一张干净的空白背景。背景本身保持不变。" + KEEP;
 export const QWEN_NO_ART_PROMPT = "删除画面中所有的图形：插画、照片、器物、食物、植物、人物、印章、图标、logo 图案、圆点、装饰线、竖线、虚线、边框、烟雾和热气。删掉的地方用周围的背景（纸张纹理、底色、渐变、色块）自然补全，看不出痕迹。所有文字（包括书法标题、价格、正文小字、竖排文字）都保留，背景也保留。" + KEEP;
-export const QWEN_COLOURS_PROMPT = "保持画面中所有图形的位置、大小和轮廓完全不变，不要移动、缩放或重画。删除所有文字；背景（纸张纹理、底色、色块、桌面）全部变成纯白色。把每一个独立的图形整个涂满一种鲜艳的纯色：一整幅插画（连同上面的烟雾、果子、器物）算一个，每个印章、每个图标、每个圆点、每条装饰线各算一个。同一个图形只用一种颜色，挨着的不同图形用差别很大的颜色（红、绿、蓝、黄、紫、青、橙）。不要用白色、灰色和黑色，不要保留纹理、细节和阴影，不要添加新的东西。";
+export const QWEN_COLOURS_PROMPT = "只保留画面最前面的主体物件（离观众最近、完整清晰的东西，如花瓶和花枝、器物、食物、人物、产品、印章、图标），位置、大小和轮廓完全不变，不要移动、缩放或重画。删除所有文字；删除所有在主体后面的背景图形（远景、树影、山、建筑剪影、拱门、窗框、栏杆、光斑、渐变、色块、底纹、地面和倒影），连同纸张底色全部变成纯白色。把每一个主体物件整个涂满一种鲜艳的纯色，同一个物件只用一种颜色，不同的物件用差别很大的颜色（红、绿、蓝、黄、紫、青、橙），不要用白色、灰色和黑色。不要添加新的东西。";
 
 /** 新版: in the order they are made (去掉文字 first and needed) */
 export const QWEN_MAPS_V2: MapDef[] = [
   { key: "noText", name: "去掉文字", rule: "删掉所有文字，和原图比：变了的就是文字", prompt: QWEN_NO_TEXT_PROMPT, detect: "diff" },
   { key: "plate", name: "只留背景", rule: "删掉所有东西，和原图比：变了的就是全部内容（含很淡的边）", prompt: QWEN_PLATE_PROMPT, detect: "diff" },
   { key: "noArt", name: "去掉图形", rule: "删掉所有图形，和原图比：变了的就是图形", prompt: QWEN_NO_ART_PROMPT, detect: "diff" },
-  { key: "colours", name: "物体分色", rule: "每个图形整个一种鲜艳纯色：哪些块是同一个东西", prompt: QWEN_COLOURS_PROMPT, detect: "colour" },
+  { key: "colours", name: "前景主体", rule: "只留最前面的主体并上色：分开前景和背景，哪些块是同一个东西", prompt: QWEN_COLOURS_PROMPT, detect: "colour" },
 ];
 
 export type MapScheme = "v2" | "v1";
@@ -154,12 +156,14 @@ export function changedMask(orig: Pixels, pic: Pixels, reach = 2): { mask: Uint8
     for (let yy = Math.max(0, y - 1); yy <= Math.min(h - 1, y + 1); yy++) for (let xx = Math.max(0, x - 1); xx <= Math.min(w - 1, x + 1); xx++) c += strong[yy * w + xx];
     if (c >= 3) mask[i] = 1;
   }
-  // faint edges (anti-aliasing, a thin steam) touching them
-  for (let k = 0; k < 2; k++) {
+  // faint parts (anti-aliasing, a thin steam, a pale vase on a pale page: 春分 11-29) joined to them,
+  // a few steps out
+  const weak = Math.max(8, level * 0.45);
+  for (let k = 0; k < 8; k++) {
     const add: number[] = [];
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
       const i = y * w + x;
-      if (mask[i] || d[i] <= level * 0.5) continue;
+      if (mask[i] || d[i] <= weak) continue;
       if (x > 0 && mask[i - 1] || x < w - 1 && mask[i + 1] || y > 0 && mask[i - w] || y < h - 1 && mask[i + w]) add.push(i);
     }
     for (const i of add) mask[i] = 1;
@@ -206,27 +210,40 @@ export function combineDiffMaps(maps: MapSet, orig: Pixels, ink: InkMap): Combin
   const text = textD ? textD.slice() : new Uint8Array(n);
   const fg = text.slice();
   for (let i = 0; i < n; i++) if (artD?.[i] || plateD?.[i]) fg[i] = 1;
-  // 物体分色: its colours only where something is (a little round it: its outlines are its own)
-  let instance: Uint8Array | null = null;
-  if (maps.colours) {
+  // 前景主体: what it kept lies on what 1–3 found (a little round it: Qwen's outline is its own); the
+  // graphics under it are the front ones, its colours which pieces are one thing
+  let instance: Uint8Array | null = null, front: Uint8Array | null = null;
+  if (maps.colours && fg.some(v => v)) {
     const own = foregroundMask(maps.colours);
-    const f = coverage(own, ink.ink, w, h, 3), filled = own.reduce((a, v) => a + v, 0) >= MIN_FILLED * n;
+    let c = 0;
+    for (let i = 0; i < n; i++) c += own[i];
+    // its outline lies on what 1–3 found or on an edge of the original (a pale vase on a pale page
+    // changes too little inside to be found, 春分 11-29)
+    const edge = new Uint8Array(n), on = grow(fg, w, h, 1);
+    for (let i = 0; i < n; i++) if (ink.ink[i]) on[i] = 1;
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) { const i = y * w + x; if (own[i] && (!own[i - 1] || !own[i + 1] || !own[i - w] || !own[i + w])) edge[i] = 1; }
+    const filled = c >= MIN_FILLED * n, f = filled ? coverage(edge, on, w, h, 4) : 0;
     const used = filled && f >= 0.85;
-    checks.colours = { fit: filled ? f : 0, used };
+    checks.colours = { fit: f, used, share: +(c / n).toFixed(4) };
     if (used) {
-      const near = grow(fg, w, h, 3);
-      for (let i = 0; i < n; i++) if (!near[i]) own[i] = 0;
       instance = colourGroups(maps.colours, own);
+      // 去掉文字 touched the front object a little here and there (a branch's flowers): what 去掉图形
+      // removed too and the front covers is not text
+      for (let i = 0; i < n; i++) if (text[i] && own[i] && artD?.[i]) text[i] = 0;
+      // the front: its pixels grown by 1, not text; all of it is something (fills what 1–3 left out)
+      const g = grow(own, w, h, 1);
+      front = new Uint8Array(n);
+      for (let i = 0; i < n; i++) if (g[i] && !text[i]) { front[i] = 1; fg[i] = 1; }
     }
   }
   const agree = coverage(ink.ink, fg, w, h, 3);
   // the original's ink no picture changed, a few pixels off what they did
   const near = grow(fg, w, h, 4), missed = new Uint8Array(n);
   for (let i = 0; i < n; i++) if (ink.ink[i] && !near[i]) missed[i] = 1;
-  return { text, fg, textOnly: null, artOnly: artD, instance, extent: plateD ? fg.slice() : null, agree, ok, checks, missed, diff: true };
+  return { text, fg, textOnly: null, artOnly: artD, instance, front, extent: plateD ? fg.slice() : null, agree, ok, checks, missed, diff: true };
 }
 
-/** 对比结果, for 查看分区图: the original faded, the text red, the graphics blue, what only 只留背景
+/** 对比结果, for 查看分区图: the original faded, the text red, the front graphics purple, the other graphics blue, what only 只留背景
  *  found green, what no picture found orange. */
 export function diffPicture(orig: Pixels, q: CombinedMaps): Pixels {
   const w = orig.width, h = orig.height, ch = orig.channels, out = new Uint8Array(w * h * 4);
@@ -235,6 +252,7 @@ export function diffPicture(orig: Pixels, q: CombinedMaps): Pixels {
     const g = Math.round(255 - (255 - v) * 0.35);
     let c: [number, number, number] = [g, g, g];
     if (q.text[i]) c = [225, 30, 60];
+    else if (q.front?.[i]) c = [150, 40, 200];
     else if (q.artOnly?.[i]) c = [30, 110, 230];
     else if (q.fg[i]) c = [40, 170, 80];
     else if (q.missed[i]) c = [245, 140, 20];

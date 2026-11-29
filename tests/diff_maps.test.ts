@@ -77,3 +77,22 @@ test("新版分区图：整张重画了的图不采用", () => {
   assert.equal(q.ok, false);
   assert.equal(q.checks.noText?.used, false);
 });
+
+test("新版分区图：前景主体分开前后景——花瓶和它后面重叠的背景色块是两块", () => {
+  const back: Draw = (x, y) => x >= 100 && x < 230 && y >= 60 && y < 150 ? [120, 200, 90] : null;   // a panel of trees behind
+  const vase: Draw = (x, y) => (x - 165) ** 2 / 400 + (y - 110) ** 2 / 900 < 1 ? [240, 200, 200] : null; // in front of it
+  const orig = page([text, back, vase]);
+  const maps = {
+    noText: page([back, vase], 3),
+    plate: page([], 5),
+    noArt: page([text], 11),
+    colours: (() => { const p = page([vase], 13); for (let i = 0; i < W * H; i++) { const o = i * 3; if (p.data[o] === 240) p.data.set([150, 40, 220], o); else p.data.set([255, 255, 255], o); } return p; })(),
+  };
+  const q = combineDiffMaps(maps, orig, inkMap(orig));
+  assert.ok(q.checks.colours?.used, JSON.stringify(q.checks));
+  const regions = segmentMasks(W, H, q);
+  const front = regions.filter(r => r.layer === "front"), behind = regions.filter(r => r.layer === "back");
+  assert.equal(front.length, 1, JSON.stringify(regions.map(r => [r.kind, r.layer, r.box])));
+  assert.ok(front[0].box.left >= 140 && front[0].box.right <= 190);
+  assert.ok(behind.some(r => r.box.left <= 102 && r.box.right >= 228));
+});

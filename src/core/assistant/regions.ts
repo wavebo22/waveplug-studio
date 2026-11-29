@@ -28,6 +28,8 @@ export interface Region {
   area: number;
   /** 物体分色: the colour group most of it has (regions of one object share it) */
   group?: number;
+  /** 新版 前景主体: a graphic in front, or behind the front ones (never one region with each other) */
+  layer?: "front" | "back";
 }
 
 /** More regions than this make the numbered picture unreadable: the smallest are left out. */
@@ -93,7 +95,7 @@ const MISSED_AREA = 0.002;
 
 /** The regions in the merged 分区图 masks (core/image/qwenMaps.ts combineMaps), numbered top to
  *  bottom, left to right. */
-export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "text" | "fg" | "textOnly" | "artOnly"> & { missed: Uint8Array | null; instance?: Uint8Array | null; diff?: boolean }): Region[] {
+export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "text" | "fg" | "textOnly" | "artOnly"> & { missed: Uint8Array | null; instance?: Uint8Array | null; diff?: boolean; front?: Uint8Array | null }): Region[] {
   const L = Math.max(w, h);
   // ── text: the magenta, long thin lines taken out (a rule beside a column is a graphic), as lines
   const textInk = finishInk(w, h, maps.text.slice()).ink;
@@ -154,6 +156,14 @@ export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "tex
   const fg = maps.fg;
   const g = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) g[i] = fg[i] && !near[i] ? 1 : 0;
+  // 前景主体: the front graphics and the ones behind are cut apart (each labelled on its own, so a
+  // vase never joins the trees behind it); without it, one layer
+  const front = maps.front ?? null;
+  const layers: [Uint8Array, Region["layer"]][] = front
+    ? [[g.map((v, i) => v && front[i] ? 1 : 0), "front"], [g.map((v, i) => v && !front[i] ? 1 : 0), "back"]]
+    : [[g, undefined]];
+  for (const [gl, layer] of layers) graphicsOf(gl, layer);
+  function graphicsOf(g: Uint8Array, layer: Region["layer"]) {
   const { labels, count } = label(dilate(g, w, h, Math.max(2, Math.round(0.006 * L))), w, h);
   const bx = Array.from({ length: count }, () => ({ left: w, top: h, right: 0, bottom: 0, n: 0 }));
   for (let i = 0; i < w * h; i++) {
@@ -170,8 +180,9 @@ export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "tex
     const long = Math.max(bw, bh), short = Math.min(bw, bh);
     const kind: RegionKind = short <= Math.max(4, 0.008 * L) && long >= 8 * short ? "line"
       : long <= 0.025 * L && c.n >= 0.4 * bw * bh ? "dot" : "graphic";
-    out.push({ kind, box: b, mask, area: c.n });
+    out.push({ kind, box: b, mask, area: c.n, ...(layer ? { layer } : {}) });
   });
+  }
   // ── what the maps left out (pine branches, a painted strip, 11-29): large pieces of the original's
   // ink no picture shows, off the text — DeepSeek decides (it may skip a faint background)
   if (maps.missed) {
@@ -225,13 +236,13 @@ function mergeGroups(regions: Omit<Region, "id">[], gap: number): Omit<Region, "
     again = false;
     for (let i = 0; i < rs.length && !again; i++) for (let j = i + 1; j < rs.length; j++) {
       const a = rs[i], b = rs[j];
-      if (a.kind === "text" || b.kind === "text" || !a.group || a.group !== b.group || !near(a.box, b.box)) continue;
+      if (a.kind === "text" || b.kind === "text" || !a.group || a.group !== b.group || a.layer !== b.layer || !near(a.box, b.box)) continue;
       const u = union(a.box, b.box), uw = rectW(u), mask = new Uint8Array(uw * rectH(u));
       for (const r of [a, b]) {
         const rw = rectW(r.box);
         for (let y = 0; y < rectH(r.box); y++) for (let x = 0; x < rw; x++) if (r.mask[y * rw + x]) mask[(y + r.box.top - u.top) * uw + x + r.box.left - u.left] = 1;
       }
-      rs[i] = { kind: a.kind === "line" && b.kind === "line" ? "line" : "graphic", box: u, mask, area: a.area + b.area, group: a.group };
+      rs[i] = { kind: a.kind === "line" && b.kind === "line" ? "line" : "graphic", box: u, mask, area: a.area + b.area, group: a.group, ...(a.layer ? { layer: a.layer } : {}) };
       rs.splice(j, 1); again = true; break;
     }
   }
@@ -277,7 +288,7 @@ export const CLASSIFY_SYSTEM = `你是图像拆层助手。用户要把一张平
 规则：
 1. 每个部分是一个要单独抠出来的东西：一块文字（一句标题、一段文案、一个价格、一个列表）或一个图形（一整幅插画、一个印章、一个图标、一条装饰线）。
 2. 属于同一个东西的编号放进同一个部分：一幅插画被切成了好几块（茶壶、果盘、烟雾、散落的果子）就都放进这幅插画；一个字被切开、一列竖排文字被切成几段，也合在一起；价格「¥88」的「¥」和「88」是同一个部分。
-3. 互相接触、重叠、摆在一起组成一个画面的图形算一个部分；单独摆放的图形各自一个部分。
+3. 互相接触、重叠、摆在一起组成一个画面的图形算一个部分；单独摆放的图形各自一个部分。但前景和背景要分开：列表里标了「前景」的是画面最前面的主体（花瓶、器物、人物、产品），标了「背景」的是它后面的远景、树影、建筑剪影、拱门、色块、底纹，前景和背景的编号不要放进同一个部分，即使它们重叠。背景图形也要拆出来（不要放进 skip），名字里写明是背景，如「背景拱门树影」。
 4. 文字的 kind 写 text，名字写成「文字“内容”」，引号里是这块文字的内容（太长写开头 8 个字左右再加……）。印章、logo 的图形部分不算文字，是图形。
 5. 图形的 kind 写 object，名字是简短的中文名词短语（不超过 12 个字），如「茶炉静物插画」「红色圆形印章」「虚线分隔线」。
 6. 背景、看不清的碎块、不需要拆的编号放进 skip。每个编号最多出现一次，没写到的编号会被当成「未分类」。
@@ -299,7 +310,7 @@ export function classifyRequest(regions: readonly Region[], size: Size, detail: 
   // 物体分色 groups as letters A, B, C… in the order they first appear
   const letters = new Map<number, string>();
   for (const r of regions) if (r.group && !letters.has(r.group)) letters.set(r.group, String.fromCharCode(65 + letters.size % 26));
-  const lines = regions.map(r => `#${r.id} ${KIND_NAME[r.kind]} · 左 ${pct(r.box.left, size.width)} 上 ${pct(r.box.top, size.height)} · 宽 ${pct(rectW(r.box), size.width)} 高 ${pct(rectH(r.box), size.height)}${r.group ? ` · 物体色 ${letters.get(r.group)}` : ""}`);
+  const lines = regions.map(r => `#${r.id} ${KIND_NAME[r.kind]} · 左 ${pct(r.box.left, size.width)} 上 ${pct(r.box.top, size.height)} · 宽 ${pct(rectW(r.box), size.width)} 高 ${pct(rectH(r.box), size.height)}${r.layer ? ` · ${r.layer === "front" ? "前景" : "背景"}` : ""}${r.group ? ` · 物体色 ${letters.get(r.group)}` : ""}`);
   const h = hint.replace(/\s+/g, " ").trim().slice(0, 300);
   return [`附图是要拆层的画面（${size.width}×${size.height} 像素），程序切出的 ${regions.length} 块区域用彩色框标出，编号在框的左上角。`,
     `区域列表（编号 · 程序猜的类型 · 位置 · 大小，按画面的百分比${letters.size ? " · 物体色：另一张图里每个图形被涂成一种颜色，物体色相同的通常是同一个东西" : ""}）：`, ...lines, DETAIL[detail], ...(h ? [`用户的补充要求：${h}`] : [])].join("\n");

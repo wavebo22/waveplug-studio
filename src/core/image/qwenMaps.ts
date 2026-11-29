@@ -128,6 +128,8 @@ export interface CombinedMaps {
   checks: Partial<Record<MapKey, { fit: number; used: boolean; shift?: [number, number]; share?: number }>>;
   /** 新版 (对比原图): the text came from 去掉文字, the graphics from 去掉图形 (a block both removed is a graphic) */
   diff?: boolean;
+  /** 新版 前景主体 when used: 1 on the graphics in front (the rest of the graphics are behind them) */
+  front?: Uint8Array | null;
 }
 
 /** The pictures (same size as `original`, the original's ink map) as masks. 文字品红 is needed; every

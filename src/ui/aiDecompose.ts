@@ -248,7 +248,7 @@ export function createAiDecompose(d: AiDecomposeDeps) {
           if (!pic) { gallery.push({ title: m.name, detail: `${m.rule} · 没有生成`, src: "", used: false }); continue; }
           gallery.push({ title: m.name, detail: `${m.rule} · ${c ? c.fit === 0 ? "是空的，没采用" : `${c.used && q!.ok ? "已采用" : "没采用"}（画的东西 ${Math.round(c.fit * 100)}% 在原图上）` : ""}`, src: dataUrl(pic), used: !!c?.used && !!q?.ok });
         }
-        if (q?.diff) gallery.push({ title: "对比结果", detail: "和原图比较得出：红 = 文字，蓝 = 图形，绿 = 只有「只留背景」删掉的，橙 = 哪张都没动的原图内容", src: dataUrl(diffPicture(px, q)), used: q.ok });
+        if (q?.diff) gallery.push({ title: "对比结果", detail: "和原图比较得出：红 = 文字，紫 = 前景图形，蓝 = 背景图形，绿 = 只有「只留背景」删掉的，橙 = 哪张都没动的原图内容", src: dataUrl(diffPicture(px, q)), used: q.ok });
         if (q) log("info", "decompose maps", JSON.stringify({ scheme: used, agree: +q.agree.toFixed(3), checks: q.checks }));
         if (q && !q.ok) notes.push(`分区图「${defs[0].name}」和原图对不上（${Math.round((q.checks[first]?.fit ?? 0) * 100)}% 在原图上），这次让 DeepSeek 自己找位置`);
         const skipped = q?.ok ? defs.filter(m => q.checks[m.key] && !q.checks[m.key]!.used).map(m => `「${m.name}」`) : [];
