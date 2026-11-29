@@ -20,14 +20,17 @@ export const QWEN_ART_ONLY_PROMPT = "保持画面中所有图形的位置、大�
 export const QWEN_INSTANCE_PROMPT = "保持画面中所有元素的位置、大小和形状完全不变，不要移动、缩放或重画。删除画面中所有的文字，背景（纸张纹理、底色、色块、桌面）全部填充为纯白色。把每一个独立的图形整体涂满一种纯色：一整幅插画（连同上面的烟雾、果子、器物）算一个，每个印章、每个图标、每个圆点、每条装饰线各算一个。同一个图形内部只用一种颜色，不同的图形用差别很大的颜色（红、绿、蓝、黄、紫、青、橙、棕……）。不要保留纹理、细节和阴影，不要添加新的东西。";
 export const QWEN_SILHOUETTE_PROMPT = "保持画面中所有元素的位置、大小、形状完全不变，不要移动、缩放或重画。把背景（纸张纹理、底色、色块、桌面）全部去掉，填充为纯白色。把画面里每一个不是背景的东西（所有文字、插画、照片、印章、图标、线条、烟雾、热气、投影）都整体涂成纯黑色的实心剪影，很淡、很细、半透明的部分也要涂黑，边缘要完整，不要漏掉任何一部分。不要添加新的东西。";
 
-export type MapKey = "magenta" | "artOnly" | "instance" | "silhouette" | "black" | "textOnly";
+export type MapKey = "magenta" | "artOnly" | "instance" | "silhouette" | "black" | "textOnly" | "noText" | "noArt" | "plate" | "colours";
+/** how a 分区图 is read: by its colours (旧版), or by what changed against the original (新版, core/image/diffMaps.ts) */
+export type MapDetect = "colour" | "diff";
+export interface MapDef { key: MapKey; name: string; rule: string; prompt: string; detect: MapDetect }
 /** the 分区图, in the order they are made: each one picture of the whole area by a rule unlike the
  *  others' (two that differ little told nothing new, 11-29) */
-export const QWEN_MAPS: { key: MapKey; name: string; rule: string; prompt: string }[] = [
-  { key: "magenta", name: "文字品红", rule: "白底，文字品红，图形原色：找出文字", prompt: QWEN_TEXT_PROMPT },
-  { key: "artOnly", name: "只留图形", rule: "删掉文字，图形原色：确认哪些是图形", prompt: QWEN_ART_ONLY_PROMPT },
-  { key: "instance", name: "物体分色", rule: "每个图形整体一种纯色：哪些块是同一个东西", prompt: QWEN_INSTANCE_PROMPT },
-  { key: "silhouette", name: "黑色剪影", rule: "所有东西涂成实心黑影：补全淡的、细的边", prompt: QWEN_SILHOUETTE_PROMPT },
+export const QWEN_MAPS: MapDef[] = [
+  { key: "magenta", name: "文字品红", rule: "白底，文字品红，图形原色：找出文字", prompt: QWEN_TEXT_PROMPT, detect: "colour" },
+  { key: "artOnly", name: "只留图形", rule: "删掉文字，图形原色：确认哪些是图形", prompt: QWEN_ART_ONLY_PROMPT, detect: "colour" },
+  { key: "instance", name: "物体分色", rule: "每个图形整体一种纯色：哪些块是同一个东西", prompt: QWEN_INSTANCE_PROMPT, detect: "colour" },
+  { key: "silhouette", name: "黑色剪影", rule: "所有东西涂成实心黑影：补全淡的、细的边", prompt: QWEN_SILHOUETTE_PROMPT, detect: "colour" },
 ];
 export type MapSet = Partial<Record<MapKey, Pixels | null>>;
 
@@ -101,7 +104,7 @@ export const MIN_AGREEMENT = 0.6;
  *  moved by 15 px scores ~70%. */
 export const MIN_PRECISION = 0.85;
 /** a picture with less than this share of the area not white is empty (「只留文字」 came back blank) */
-const MIN_FILLED = 0.0005;
+export const MIN_FILLED = 0.0005;
 
 export interface CombinedMaps {
   /** 1: text (the magenta, and 只留文字's black when used) */
@@ -122,7 +125,9 @@ export interface CombinedMaps {
   /** the original's ink no used picture shows (what Qwen left out) */
   missed: Uint8Array;
   /** per picture: how well it fits (1 + 2: with the original; the others: with 1 + 2), and whether it was used */
-  checks: Partial<Record<MapKey, { fit: number; used: boolean }>>;
+  checks: Partial<Record<MapKey, { fit: number; used: boolean; shift?: [number, number]; share?: number }>>;
+  /** 新版 (对比原图): the text came from 去掉文字, the graphics from 去掉图形 (a block both removed is a graphic) */
+  diff?: boolean;
 }
 
 /** The pictures (same size as `original`, the original's ink map) as masks. 文字品红 is needed; every

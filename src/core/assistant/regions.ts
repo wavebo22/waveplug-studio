@@ -93,7 +93,7 @@ const MISSED_AREA = 0.002;
 
 /** The regions in the merged 分区图 masks (core/image/qwenMaps.ts combineMaps), numbered top to
  *  bottom, left to right. */
-export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "text" | "fg" | "textOnly" | "artOnly"> & { missed: Uint8Array | null; instance?: Uint8Array | null }): Region[] {
+export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "text" | "fg" | "textOnly" | "artOnly"> & { missed: Uint8Array | null; instance?: Uint8Array | null; diff?: boolean }): Region[] {
   const L = Math.max(w, h);
   // ── text: the magenta, long thin lines taken out (a rule beside a column is a graphic), as lines
   const textInk = finishInk(w, h, maps.text.slice()).ink;
@@ -117,6 +117,14 @@ export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "tex
   const onlyText = maps.textOnly ? dilate(maps.textOnly, w, h, 2) : null, onlyArt = maps.artOnly ? dilate(maps.artOnly, w, h, 1) : null;
   const inst = maps.instance ?? null;
   const isArt = (b: Rect) => {
+    // 新版: a block 去掉文字 removed and 去掉图形 removed too is a graphic (a seal); 去掉图形 keeps
+    // calligraphy, which is text
+    if (maps.diff) {
+      if (!onlyArt) return false;
+      let n = 0, a = 0;
+      for (let y = b.top; y < b.bottom; y++) for (let x = b.left; x < b.right; x++) { const i = y * w + x; if (textInk[i]) { n++; if (onlyArt[i]) a++; } }
+      return n > 0 && a / n > 0.6;
+    }
     if (!onlyArt || !onlyText && !inst) return false;
     let n = 0, t = 0, a = 0, c = 0;
     for (let y = b.top; y < b.bottom; y++) for (let x = b.left; x < b.right; x++) {

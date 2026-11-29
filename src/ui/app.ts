@@ -34,7 +34,8 @@ import { BLEND_PREFIX, EXPAND_PREFIX, EXTRACT_PREFIX, FILL_PREFIX, GENERATE_PREF
 import { RATIOS, createExpandEditor } from "./expandEditor.ts";
 import { createToolsView } from "./tools.ts";
 import { createAiDecompose } from "./aiDecompose.ts";
-import { type MapSet, QWEN_MAPS, fitToArea } from "../core/image/qwenMaps.ts";
+import { type MapSet, fitToArea } from "../core/image/qwenMaps.ts";
+import { MAP_SCHEMES, type MapScheme } from "../core/image/diffMaps.ts";
 import { decodePng } from "../core/image/decode.ts";
 import type { Pixels } from "../core/image/png.ts";
 import { type Overlay, connectOverlay } from "../app/overlay.ts";
@@ -285,7 +286,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
   if (svc.aiFetch) {
     const decompose = createAiDecompose({ host: svc.host, fetch: svc.aiFetch, key: () => settings.deepseekKey ?? "", status: (text, kind) => setStatus(text, kind),
       cut: (docId, parts, report, clean, opts) => decomposeCut(docId, parts, report, clean, opts), cancelCut: () => void cancel(),
-      maps: (docId, area, size, report) => decomposeMaps(docId, area, size, report),
+      maps: (docId, area, size, scheme, report) => decomposeMaps(docId, area, size, scheme, report),
       frame: decomposeFrame,
       board: decomposeBoard,
       onBoardInput: cb => { boardInput = cb; } });
@@ -2222,7 +2223,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
   /** AI 拆层 · 分区图: the 局部重绘 workflow over `area`, once with each prompt (core/image/qwenMaps.ts),
    *  nothing written into Photoshop; the two pictures as `area` at `size`. Uses `run` (the generate
    *  page can't start meanwhile, 取消 stops it). */
-  async function decomposeMaps(docId: number, area: Rect, size: { width: number; height: number }, report: (text: string) => void): Promise<MapSet> {
+  async function decomposeMaps(docId: number, area: Rect, size: { width: number; height: number }, scheme: MapScheme, report: (text: string) => void): Promise<MapSet> {
     if (run) throw new Error("正在生成，等它结束再分析");
     const bp = pickFor("inpaint");
     if (!bp) throw new Error("分区图要用「局部重绘」模式的工作流：先导入一个");
@@ -2257,11 +2258,12 @@ export function mountApp(root: HTMLElement, svc: Services) {
       return pic;
     };
     try {
-      // 文字品红 first and needed; each of the others only adds evidence: one failing doesn't stop the rest
+      // the scheme's first picture is needed; each of the others only adds evidence: one failing doesn't stop the rest
       const out: MapSet = {};
-      for (const [i, m] of QWEN_MAPS.entries()) {
+      const defs = MAP_SCHEMES[scheme].maps;
+      for (const [i, m] of defs.entries()) {
         if (current.signal.aborted) break;
-        const tag = `分区图 ${i + 1}/${QWEN_MAPS.length}「${m.name}」`;
+        const tag = `分区图 ${i + 1}/${defs.length}「${m.name}」`;
         if (i === 0) { out[m.key] = await one(m.prompt, tag, m.key); continue; }
         out[m.key] = await one(m.prompt, tag, m.key).catch(e => { if (current.signal.aborted) throw e; log("warn", "decompose map", m.key, e); return null; });
       }

@@ -9,7 +9,8 @@ import {
   alignTextParts, cropFor, decomposeRequest, isDecomposeDetail, parseDecomposeAnswer, refineRegion, refineRequest, visionSize, withManualBox,
 } from "../core/assistant/decompose.ts";
 import { inkMap } from "../core/image/textAlign.ts";
-import { type MapSet, QWEN_MAPS, combineMaps } from "../core/image/qwenMaps.ts";
+import { type MapSet, combineMaps } from "../core/image/qwenMaps.ts";
+import { MAP_SCHEMES, type MapScheme, combineDiffMaps, diffPicture, isMapScheme } from "../core/image/diffMaps.ts";
 import { CLASSIFY_SYSTEM, classifyRequest, drawRegions, parseClassify, segmentMasks } from "../core/assistant/regions.ts";
 import { withGrid } from "../core/image/grid.ts";
 import { type Pixels, encodePng } from "../core/image/png.ts";
@@ -34,7 +35,7 @@ export interface AiDecomposeDeps {
   cut?(docId: number, parts: readonly CutPart[], report: (done: number, total: number, text: string) => void, clean: CleanMode, opts: { textDirect: boolean }): Promise<{ done: number; failed: string[]; stopped: boolean; background: { done: number; total: number; failed: string[] } | null }>;
   cancelCut?(): void;
   /** 分区图: the 局部重绘 workflow's two pictures of `area` at `size` (app.ts). Missing: not offered. */
-  maps?(docId: number, area: Rect, size: { width: number; height: number }, report: (text: string) => void): Promise<MapSet>;
+  maps?(docId: number, area: Rect, size: { width: number; height: number }, scheme: MapScheme, report: (text: string) => void): Promise<MapSet>;
   /** 悬停: a frame round `rect` (document pixels) on the canvas, null takes it away (the helper's hover frame) */
   frame?(docId: number, rect: Rect | null): void;
   /** 画布拆层: the parts drawn on the canvas (document pixels), `active` with handles; null takes them away */
@@ -43,7 +44,7 @@ export interface AiDecomposeDeps {
   onBoardInput?(cb: (e: { action: string; index: number; rect?: Rect }) => void): void;
 }
 
-const DETAIL_KEY = "wp.decompose.detail", REFINE_KEY = "wp.decompose.refine", CLEAN_KEY = "wp.decompose.clean", SCOPE_KEY = "wp.decompose.scope", MAPS_KEY = "wp.decompose.maps", DIRECT_KEY = "wp.decompose.textDirect";
+const DETAIL_KEY = "wp.decompose.detail", REFINE_KEY = "wp.decompose.refine", CLEAN_KEY = "wp.decompose.clean", SCOPE_KEY = "wp.decompose.scope", MAPS_KEY = "wp.decompose.maps", SCHEME_KEY = "wp.decompose.mapScheme", DIRECT_KEY = "wp.decompose.textDirect";
 /** 去除背景: not at all, or each cut-out part's box removed from the original, one after another */
 export type CleanMode = "off" | "box";
 const CLEANS: [CleanMode, string, string][] = [
@@ -116,6 +117,10 @@ export function createAiDecompose(d: AiDecomposeDeps) {
   try { useMaps = localStorage.getItem(MAPS_KEY) !== "off"; } catch { /* default */ }
   const mapsBox = h("input", { type: "checkbox", checked: useMaps }) as HTMLInputElement;
   mapsBox.addEventListener("change", () => { useMaps = mapsBox.checked; try { localStorage.setItem(MAPS_KEY, useMaps ? "on" : "off"); } catch { /* not kept */ } });
+  let scheme: MapScheme = "v2";
+  try { const v = localStorage.getItem(SCHEME_KEY) ?? ""; if (isMapScheme(v)) scheme = v; } catch { /* default */ }
+  const schemeKeys = Object.keys(MAP_SCHEMES) as MapScheme[];
+  const schemeBtns = schemeKeys.map(k => h("button", { class: "seg-btn", title: MAP_SCHEMES[k].tip, onClick: () => { scheme = k; try { localStorage.setItem(SCHEME_KEY, k); } catch { /* not kept */ } render(); } }, MAP_SCHEMES[k].name));
   let textDirect = true;
   try { textDirect = localStorage.getItem(DIRECT_KEY) !== "off"; } catch { /* default */ }
   const directBox = h("input", { type: "checkbox", checked: textDirect }) as HTMLInputElement;
@@ -230,20 +235,23 @@ export function createAiDecompose(d: AiDecomposeDeps) {
       // which numbers are what (core/assistant/regions.ts) — no positions from it, so none drift
       if (useMaps && d.maps && px) {
         d.status("AI 拆层：正在用局部重绘生成分区图…");
-        const maps = await d.maps(doc.id, area, { width: px.width, height: px.height }, text => d.status(`AI 拆层：${text}`)).catch(e => {
+        const used = scheme, defs = MAP_SCHEMES[used].maps;
+        const maps = await d.maps(doc.id, area, { width: px.width, height: px.height }, used, text => d.status(`AI 拆层：${text}`)).catch(e => {
           log("warn", "decompose maps", e);
           notes.push(`分区图没有生成（${(e as Error)?.message ?? e}），这次让 DeepSeek 自己找位置`);
           return null;
         });
-        const q = maps?.magenta ? combineMaps(maps, inkMap(px)) : null;
-        if (maps) for (const m of QWEN_MAPS) {
+        const first = defs[0].key;
+        const q = maps?.[first] ? used === "v2" ? combineDiffMaps(maps, px, inkMap(px)) : combineMaps(maps, inkMap(px)) : null;
+        if (maps) for (const m of defs) {
           const pic = maps[m.key], c = q?.checks[m.key];
           if (!pic) { gallery.push({ title: m.name, detail: `${m.rule} · 没有生成`, src: "", used: false }); continue; }
           gallery.push({ title: m.name, detail: `${m.rule} · ${c ? c.fit === 0 ? "是空的，没采用" : `${c.used && q!.ok ? "已采用" : "没采用"}（画的东西 ${Math.round(c.fit * 100)}% 在原图上）` : ""}`, src: dataUrl(pic), used: !!c?.used && !!q?.ok });
         }
-        if (q) log("info", "decompose maps", JSON.stringify({ agree: +q.agree.toFixed(3), checks: q.checks }));
-        if (q && !q.ok) notes.push(`分区图和原图对不上（画的文字只有 ${Math.round((q.checks.magenta?.fit ?? 0) * 100)}% 在原图上），这次让 DeepSeek 自己找位置`);
-        const skipped = q?.ok ? QWEN_MAPS.filter(m => q.checks[m.key] && !q.checks[m.key]!.used).map(m => `「${m.name}」`) : [];
+        if (q?.diff) gallery.push({ title: "对比结果", detail: "和原图比较得出：红 = 文字，蓝 = 图形，绿 = 只有「只留背景」删掉的，橙 = 哪张都没动的原图内容", src: dataUrl(diffPicture(px, q)), used: q.ok });
+        if (q) log("info", "decompose maps", JSON.stringify({ scheme: used, agree: +q.agree.toFixed(3), checks: q.checks }));
+        if (q && !q.ok) notes.push(`分区图「${defs[0].name}」和原图对不上（${Math.round((q.checks[first]?.fit ?? 0) * 100)}% 在原图上），这次让 DeepSeek 自己找位置`);
+        const skipped = q?.ok ? defs.filter(m => q.checks[m.key] && !q.checks[m.key]!.used).map(m => `「${m.name}」`) : [];
         if (skipped.length) notes.push(`分区图${skipped.join("")}是空的或和原图对不上，没采用`);
         if (maps && q?.ok) {
           const regions = segmentMasks(px.width, px.height, q);
@@ -419,6 +427,7 @@ export function createAiDecompose(d: AiDecomposeDeps) {
   function render() {
     detailBtns.forEach((b, i) => b.classList.toggle("on", DETAILS[i][0] === detail));
     scopeBtns.forEach((b, i) => b.classList.toggle("on", SCOPES[i][0] === scope));
+    schemeBtns.forEach((b, i) => b.classList.toggle("on", schemeKeys[i] === scheme));
     (runBtn as any).disabled = busy;
     replace(runBtn, busy ? "分析中…" : result ? "重新分析" : "分析画面");
     const r = result;
@@ -518,7 +527,10 @@ export function createAiDecompose(d: AiDecomposeDeps) {
       h("div", { class: "param-top" }, h("span", { class: "param-label" }, "拆分粒度")),
       h("div", { class: "seg dc-seg" }, ...detailBtns)),
     h("div", { class: "param", title: "告诉 DeepSeek 哪些要拆、哪些不要，例如「人物和衣服算一个」「文字不用拆」" }, hint),
-    d.maps ? h("label", { class: "check-row dc-refine", title: "分析时先用「局部重绘」的工作流把画面画成两张分区图（白底、文字品红 / 黑色），程序按颜色把画面切成一块块、标上编号，DeepSeek 只负责说哪几块是同一个东西、叫什么。位置由程序定，不会偏。要多跑两次 ComfyUI" }, mapsBox, h("span", null, "用分区图精确分块（Qwen）")) : null,
+    d.maps ? h("label", { class: "check-row dc-refine", title: "分析时先用「局部重绘」的工作流把画面画成四张分区图（方案见下面「分区方案」），程序据此把画面切成一块块、标上编号，DeepSeek 只负责说哪几块是同一个东西、叫什么。位置由程序定，不会偏。要多跑四次 ComfyUI" }, mapsBox, h("span", null, "用分区图精确分块（Qwen）")) : null,
+    d.maps ? h("div", { class: "param", title: "分区图怎么画、怎么读。新版让 Qwen 删东西再和原图对比；旧版让 Qwen 上色再按颜色读" },
+      h("div", { class: "param-top" }, h("span", { class: "param-label" }, "分区方案")),
+      h("div", { class: "seg dc-seg" }, ...schemeBtns)) : null,
     d.maps ? h("label", { class: "check-row dc-refine", title: "用分区图分出的文字，直接按文字形状从原图取出（按旁边的底色算半透明边缘），每块不到 1 秒；不勾就和图形一样交给抠图工作流（每块约 20 秒）" }, directBox, h("span", null, "文字直接从原图取出（快）")) : null,
     h("label", { class: "check-row dc-refine", title: "看完整个画面后，再把每个部分周围放大看一次，框取两次的合并范围（更不容易漏掉边缘）。要多花一两分钟；大图上更有用" }, refineBox, h("span", null, "放大细化每个部分的范围")),
     runBtn, canvasRow, boardInfo, editRow, view, mapsBtn, mapsView, list, manualBtn, allBtn, cleanRow, cutBtn, stopBtn, cutInfo, dropped);
