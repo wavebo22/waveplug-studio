@@ -36,6 +36,12 @@ export interface DecomposePart {
   remove: number;
   /** the box was set from a selection by the user */
   manual?: boolean;
+  /** 编号分块 (core/assistant/regions.ts): the part's exact shape (255 inside) — `pixels` cover
+   *  `rect` (document pixels), at the analysis' size (resize to use) */
+  mask?: { rect: Rect; pixels: import("../image/png.ts").Pixels };
+  /** 编号分块: the region numbers it was made of; a region DeepSeek didn't place: 未分类 */
+  regions?: number[];
+  unclassified?: boolean;
   /** the box came from the second, zoomed-in look (applyRefine) */
   refined?: boolean;
   /** what is sent to 心宝抠图: the box grown by a margin, in document pixels */
@@ -258,7 +264,7 @@ export function parseDecomposeAnswer(value: unknown, size: Size, crop: CropOptio
 }
 
 /** `remove` as 1, 2, 3… within each kind: DeepSeek's order (ties and parts without one in list order). */
-function rankRemoval(parts: Omit<DecomposePart, "remove">[], rank: readonly number[]): DecomposePart[] {
+export function rankRemoval(parts: Omit<DecomposePart, "remove">[], rank: readonly number[]): DecomposePart[] {
   const out = parts.map(p => ({ ...p, remove: 0 }));
   for (const kind of ["text", "object"] as const) {
     const idx = out.map((p, i) => i).filter(i => out[i].kind === kind).sort((a, b) => (rank[a] - rank[b]) || (a - b));
@@ -431,5 +437,5 @@ export function expectedChars(name: string): number | null {
 export function withManualBox(p: DecomposePart, sel: Rect, size: Size, crop: CropOptions = {}): DecomposePart {
   const raw = { left: Math.max(0, Math.round(sel.left)), top: Math.max(0, Math.round(sel.top)), right: Math.min(size.width, Math.round(sel.right)), bottom: Math.min(size.height, Math.round(sel.bottom)) };
   const box = padBox(raw, size, ALIGNED_PAD);
-  return { ...p, raw, box, crop: cropFor(box, size, crop), aligned: true, manual: true };
+  return { ...p, raw, box, crop: cropFor(box, size, crop), aligned: true, manual: true, mask: undefined, unclassified: false };
 }

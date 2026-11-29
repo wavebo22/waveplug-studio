@@ -5,7 +5,7 @@
 import type { Pixels } from "./png.ts";
 
 /** 3×5 digits 0–9, one row per 3 bits (most significant = left) */
-const DIGITS = [
+export const DIGITS = [
   [7, 5, 5, 5, 7], [2, 6, 2, 2, 7], [7, 1, 7, 4, 7], [7, 1, 7, 1, 7], [5, 5, 7, 1, 1],
   [7, 4, 7, 1, 7], [7, 4, 7, 5, 7], [7, 1, 1, 1, 1], [7, 5, 7, 5, 7], [7, 5, 7, 1, 7],
 ];

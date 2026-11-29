@@ -24,7 +24,10 @@ import { crumb, diagnosticReport, log, withTimeout } from "../app/log.ts";
 import { openCalibration } from "./calibrate.ts";
 import { every, h, icon, listen, replace } from "./dom.ts";
 import { encodePng } from "../core/image/png.ts";
-import { downscale, onWhite } from "../core/image/compose.ts";
+import { downscale, fullSelection, onWhite } from "../core/image/compose.ts";
+import { cutText, maskOver } from "../core/image/textCut.ts";
+import { dilate } from "../core/assistant/regions.ts";
+import type { CutPart } from "./aiDecompose.ts";
 import { BLEND_PREFIX, EXPAND_PREFIX, EXTRACT_PREFIX, FILL_PREFIX, GENERATE_PREFIX, UPSCALE_PREFIX } from "../ps/host.ts";
 import { RATIOS, createExpandEditor } from "./expandEditor.ts";
 import { createToolsView } from "./tools.ts";
@@ -270,7 +273,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
   // AI 拆层（试验）: first card of the 工具 page, when DeepSeek can be reached (aiDecompose.ts)
   if (svc.aiFetch) {
     const decompose = createAiDecompose({ host: svc.host, fetch: svc.aiFetch, key: () => settings.deepseekKey ?? "", status: (text, kind) => setStatus(text, kind),
-      cut: (docId, parts, report, clean) => decomposeCut(docId, parts, report, clean), cancelCut: () => void cancel(),
+      cut: (docId, parts, report, clean, opts) => decomposeCut(docId, parts, report, clean, opts), cancelCut: () => void cancel(),
       maps: (docId, area, size, report) => decomposeMaps(docId, area, size, report) });
     toolsView.el.insertBefore(decompose.el, toolsView.el.children[1] ?? null);
   }
@@ -2038,23 +2041,28 @@ export function mountApp(root: HTMLElement, svc: Services) {
    *  reads what the earlier ones left. Layers end up the text on top, then the graphics (front ones
    *  higher), 去除图形, 去除文字, the original. `clean` "off": no steps 2 and 4. Uses `run`, so the
    *  generate page can't start meanwhile, and 取消 stops it. */
-  async function decomposeCut(docId: number, parts: readonly { name: string; box: Rect; kind: "object" | "text"; remove: number }[], report: (done: number, total: number, text: string) => void, clean: "off" | "box"): Promise<{ done: number; failed: string[]; stopped: boolean; background: { done: number; total: number; failed: string[] } | null }> {
+  async function decomposeCut(docId: number, parts: readonly CutPart[], report: (done: number, total: number, text: string) => void, clean: "off" | "box", opts: { textDirect: boolean } = { textDirect: false }): Promise<{ done: number; failed: string[]; stopped: boolean; background: { done: number; total: number; failed: string[] } | null }> {
     if (run) throw new Error("正在生成，等它结束再拆层");
-    const rp = pickFor("extract");
-    if (!rp) throw new Error("先在「抠图」模式导入抠图工作流（如心宝强化抠图）");
-    const problems = validateProfile(rp);
+    // 文字直接取出: a text part whose shape the 编号分块 found is taken from the original, no ComfyUI
+    const direct = (p: CutPart) => opts.textDirect && p.kind === "text" && !!p.mask && !!svc.host.docPixels;
+    const viaComfy = parts.some(p => !direct(p));
+    const rp = viaComfy ? pickFor("extract") : null;
+    if (viaComfy && !rp) throw new Error("先在「抠图」模式导入抠图工作流（如心宝强化抠图）");
+    const problems = rp ? validateProfile(rp) : [];
     if (problems.length) throw new Error("抠图工作流需要校准：" + problems[0]);
-    await checkConn();
-    if (conn.state !== "ok") throw new Error("未连接 ComfyUI");
+    if (viaComfy || clean !== "off") {
+      await checkConn();
+      if (conn.state !== "ok") throw new Error("未连接 ComfyUI");
+    }
     if (svc.host.activeDoc()?.id !== docId) throw new Error("拆层的文档不是当前文档：先切回那个文档");
-    const err = await syncProfile(rp);
+    const err = rp ? await syncProfile(rp) : null;
     if (err) throw new Error(err);
     // the removal workflow is checked first: finding out after ten cut-outs is too late
     const bp = clean !== "off" ? pickFor("inpaint") : null;
     if (clean !== "off" && !bp) throw new Error("要去除背景，先在「局部重绘」模式导入移除工作流（留空提示词 = 移除）；或者「去除背景」选「不去除」");
     if (bp && !bp.options.allowEmptyPrompt) throw new Error(`「局部重绘」当前的工作流「${bp.name}」不支持留空移除，换成移除工作流，或者「去除背景」选「不去除」`);
     if (bp) { const berr = await syncProfile(bp); if (berr) throw new Error(berr); }
-    const rps = store.state(rp.id), bps = bp ? store.state(bp.id) : null;
+    const rps = rp ? store.state(rp.id) : null, bps = bp ? store.state(bp.id) : null;
     const current = { stage: "AI 拆层准备中…", progress: null as number | null, detail: "", promptId: undefined as string | undefined, signal: { aborted: false } };
     run = current; stash = null; renderAll();
     const failed: string[] = [];
@@ -2088,18 +2096,45 @@ export function mountApp(root: HTMLElement, svc: Services) {
         report(done, parts.length, tag);
         try {
           const w = part.box.right - part.box.left, h = part.box.bottom - part.box.top;
+          // removal later takes the part's whole box (what the user chose, 11-27), whatever the cut used
+          const boxMask = { pixels: fullSelection(w, h), rect: part.box };
+          if (direct(part)) {
+            current.stage = tag + " · 直接取出"; renderAction();
+            const img = await svc.host.docPixels!(docId, part.box, w * h);
+            const m = part.mask!;
+            const shape = maskOver(m.pixels, m.rect, part.box, img.width, img.height);
+            // image pixels per pixel of the shape's own resolution
+            const k2 = (img.width / w) * ((m.rect.right - m.rect.left) / m.pixels.width);
+            const png = encodePng(cutText(img, shape, k2));
+            const g = await svc.host.createFillGroup(docId, part.box, part.name, undefined, "extract");
+            await svc.host.addVariation(g, png, part.box, part.name, { pixels: fullSelection(w, h), rect: part.box, outside: "reveal" });
+            done++;
+            if (under) await svc.host.placeBelow(docId, g.layerId, under.layerId);
+            const layer = await flatten(g, part.name);
+            out.push({ layer, cutout: boxMask, name: part.name, remove: part.remove });
+            log("info", "decompose cut direct", JSON.stringify({ part: part.name, box: part.box, k: +k2.toFixed(2) }));
+            continue;
+          }
+          // the part's own shape, grown a little, as the selection (neighbours inside the box are
+          // left out); no shape: the box
+          let sel = boxMask.pixels;
+          if (part.mask) {
+            const shape = maskOver(part.mask.pixels, part.mask.rect, part.box, w, h);
+            const grown = dilate(shape, w, h, Math.max(4, Math.round(0.015 * Math.max(w, h))));
+            sel = { width: w, height: h, channels: 1, data: grown.map(v => v ? 255 : 0) };
+          }
           const res = await runInpaint(svc.host, comfy, {
-            profile: rp, prompt: part.name, seed: null, params: effectiveParams(rp, rps), loras: rps.loras, references: {}, count: 1,
-            keepDetail: rps.keepDetail !== false, hide: [...hide, ...out.map(c => c.layer)],
-            selectionMask: { pixels: { width: w, height: h, channels: 1, data: new Uint8Array(w * h).fill(255) }, rect: part.box },
+            profile: rp!, prompt: part.name, seed: null, params: effectiveParams(rp!, rps!), loras: rps!.loras, references: {}, count: 1,
+            keepDetail: rps!.keepDetail !== false, hide: [...hide, ...out.map(c => c.layer)],
+            selectionMask: { pixels: sel, rect: part.box },
           }, hooks(tag));
           done++;
           if (res.group && res.cutout) {
             if (under) await svc.host.placeBelow(docId, res.group.layerId, under.layerId);
             const layer = await flatten(res.group, part.name);
-            out.push({ layer, cutout: res.cutout, name: part.name, remove: part.remove });
+            out.push({ layer, cutout: boxMask, name: part.name, remove: part.remove });
           }
-          log("info", "decompose cut", JSON.stringify({ part: part.name, kind: part.kind, box: part.box, remove: part.remove }));
+          log("info", "decompose cut", JSON.stringify({ part: part.name, kind: part.kind, box: part.box, remove: part.remove, shaped: !!part.mask }));
         } catch (e) {
           if (current.signal.aborted) break;
           log("error", "decompose cut failed", part.name, e);

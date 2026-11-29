@@ -25,8 +25,20 @@ const px = (p: Pixels, i: number): [number, number, number] => {
 
 /** magenta (or a lighter, anti-aliased magenta): red and blue well above green, about as high */
 export const isMagenta = (r: number, g: number, b: number) => r > 150 && b > 110 && r - g > 50 && b - g > 30 && Math.abs(r - b) < 110;
-/** not the white background: coloured, or darker than near-white */
-export const isForeground = (r: number, g: number, b: number) => Math.max(r, g, b) - Math.min(r, g, b) > 30 || 0.299 * r + 0.587 * g + 0.114 * b < 232;
+/** not the white background: coloured, or darker than `white` (the picture's own white less a
+ *  little: the light-gray steam is ~240 on a ~253 page, 11-28) */
+export const isForeground = (r: number, g: number, b: number, white = 241) => Math.max(r, g, b) - Math.min(r, g, b) > 30 || 0.299 * r + 0.587 * g + 0.114 * b < white;
+
+/** The level below which a pixel is not the page: 9 under the picture's median brightness (it is
+ *  mostly white), within 200–246. */
+export function whiteLevel(p: Pixels): number {
+  const hist = new Uint32Array(256), n = p.width * p.height, step = Math.max(1, Math.floor(n / 200_000));
+  let count = 0;
+  for (let i = 0; i < n; i += step) { const [r, g, b] = px(p, i); hist[Math.round(0.299 * r + 0.587 * g + 0.114 * b)]++; count++; }
+  let acc = 0, med = 255;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= count / 2) { med = v; break; } }
+  return Math.max(200, Math.min(246, med - 9));
+}
 
 export function textMask(p: Pixels): Uint8Array {
   const out = new Uint8Array(p.width * p.height);
@@ -36,7 +48,10 @@ export function textMask(p: Pixels): Uint8Array {
 
 export function foregroundMask(...pics: Pixels[]): Uint8Array {
   const out = new Uint8Array(pics[0].width * pics[0].height);
-  for (const p of pics) for (let i = 0; i < out.length; i++) { if (out[i]) continue; const [r, g, b] = px(p, i); out[i] = isForeground(r, g, b) ? 1 : 0; }
+  for (const p of pics) {
+    const white = whiteLevel(p);
+    for (let i = 0; i < out.length; i++) { if (out[i]) continue; const [r, g, b] = px(p, i); out[i] = isForeground(r, g, b, white) ? 1 : 0; }
+  }
   return out;
 }
 
