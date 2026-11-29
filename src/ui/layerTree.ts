@@ -532,7 +532,7 @@ export function createLayerTreeView(tree: LayerTree, status: Status, tools?: Lay
     const v = await viewOf(d);
     // the pointer moved on (or a drag began) while the view was read: that row draws its own
     if (frameId !== id || docId !== d || drag) return;
-    const f = v ? frameOnScreen(area, v) : null;
+    const f = v ? frameOnScreen(area, v, canvas) : null;
     // the frame moved to another layer: its tint goes with it (the helper drops it too)
     if (frameKey(f) !== frameSent) tintSent = "";
     if (f && v && tints(id)) {

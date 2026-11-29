@@ -269,13 +269,14 @@ mod imp {
     use windows_sys::Win32::UI::HiDpi::GetDpiForMonitor;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, PostMessageW, RegisterClassW,
-        SetLayeredWindowAttributes, SetWindowPos, ShowWindow, UpdateLayeredWindow, MSG, WNDCLASSW,
+        SetLayeredWindowAttributes, SetTimer, SetWindowPos, ShowWindow, UpdateLayeredWindow, MSG, WNDCLASSW,
     };
 
     use super::{layout, leader_pixels, tint_pixels, Look, Tint};
     use crate::log;
     use crate::protocol::ScreenRect;
 
+    const WM_TIMER: u32 = 0x0113;
     const WS_POPUP: u32 = 0x8000_0000;
     const WS_EX_TOPMOST: u32 = 0x0000_0008;
     const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
@@ -468,7 +469,7 @@ mod imp {
         if h.is_null() {
             return;
         }
-        let tint = TINT.lock().ok().and_then(|t| t.clone());
+        let tint = if PRESENT.load(Ordering::SeqCst) { TINT.lock().ok().and_then(|t| t.clone()) } else { None };
         let Some(t) = tint else {
             ShowWindow(h, SW_HIDE);
             apply_leader(None); // the lines to the panel rows still go
@@ -506,8 +507,17 @@ mod imp {
         ((dx as f64 / 96.0).round() as i32).max(1)
     }
 
+    /// Whether Photoshop was the window in front at the last check (the frames show only then).
+    static PRESENT: AtomicBool = AtomicBool::new(true);
+    const PRESENCE_TIMER: usize = 1;
+
     unsafe fn apply(h: HWND) {
         FRAME_POSTED.store(false, Ordering::SeqCst);
+        // another program in front: nothing of Photoshop's stays on screen over it
+        if !PRESENT.load(Ordering::SeqCst) {
+            ShowWindow(h, SW_HIDE);
+            return;
+        }
         let wanted = WANTED.lock().ok().and_then(|w| *w);
         let Some((rect, clip)) = wanted else {
             ShowWindow(h, SW_HIDE);
@@ -549,6 +559,15 @@ mod imp {
             WM_APP_TINT => {
                 TINT_POSTED.store(false, Ordering::SeqCst);
                 apply_tint();
+                0
+            }
+            WM_TIMER if w == PRESENCE_TIMER => {
+                // 跟随 Photoshop (win.rs photoshop_present): away → every window hides, back → as they were
+                let now = crate::win::photoshop_present();
+                if PRESENT.swap(now, Ordering::SeqCst) != now {
+                    apply(h);
+                    apply_tint();
+                }
                 0
             }
             WM_MOUSEACTIVATE => MA_NOACTIVATE,
@@ -644,6 +663,8 @@ mod imp {
                 HWND_LEADER.store(l as isize, Ordering::SeqCst);
             }
             HWND_SELF.store(h as isize, Ordering::SeqCst);
+            PRESENT.store(crate::win::photoshop_present(), Ordering::SeqCst);
+            SetTimer(h, PRESENCE_TIMER, 250, None);
             log::line("hover frame: window ready");
             apply(h);
             apply_tint();

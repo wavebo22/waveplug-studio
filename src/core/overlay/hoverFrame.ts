@@ -16,8 +16,16 @@ export function layerFrame(l: { left: number; top: number; width: number; height
 }
 
 /** The frame on screen and the canvas view it is cut to; null when none of it is in view. */
-export function frameOnScreen(r: Rect, v: CanvasView): { rect: ScreenRect; clip: ScreenRect } | null {
-  const rect = docToScreen(r, v), clip = v.view;
+export function frameOnScreen(r: Rect, v: CanvasView, doc?: { width: number; height: number }): { rect: ScreenRect; clip: ScreenRect } | null {
+  const rect = docToScreen(r, v);
+  // cut to the canvas view, and with the document's size to the picture itself: a frame never runs
+  // onto the grey pasteboard (a layer reaching past the document's edge) or over the panels
+  let clip = v.view;
+  if (doc && doc.width > 0 && doc.height > 0) {
+    const d = docToScreen({ left: 0, top: 0, right: doc.width, bottom: doc.height }, v);
+    clip = { left: Math.max(clip.left, d.left), top: Math.max(clip.top, d.top), right: Math.min(clip.right, d.right), bottom: Math.min(clip.bottom, d.bottom) };
+    if (clip.right <= clip.left || clip.bottom <= clip.top) return null;
+  }
   // at a low zoom a small layer still gets a frame you can see
   if (rect.right - rect.left < 1) rect.right = rect.left + 1;
   if (rect.bottom - rect.top < 1) rect.bottom = rect.top + 1;

@@ -2262,7 +2262,9 @@ export function mountApp(root: HTMLElement, svc: Services) {
   let frameWant: { docId: number; rect: Rect } | null = null, frameSentKey = "", frameTimer: ReturnType<typeof setTimeout> | null = null, frameBusy = false;
   let frameLast: { docId: number; view: CanvasView } | null = null;
   const sendDecomposeFrame = (rect: Rect, view: CanvasView) => {
-    const f = frameOnScreen(rect, view), key = frameKey(f);
+    // only on its own document, while that is the one in front
+    const doc = svc.host.activeDoc();
+    const f = doc && doc.id === frameWant?.docId ? frameOnScreen(rect, view, { width: doc.width, height: doc.height }) : null, key = frameKey(f);
     if (key !== frameSentKey) { frameSentKey = key; overlay?.hoverFrame(f); }
   };
   async function frameTick() {
