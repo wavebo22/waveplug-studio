@@ -142,6 +142,16 @@ pub enum Command {
         #[serde(default)]
         view: Option<ScreenRect>,
     },
+    /// 画布拆层 (board.rs): AI 拆层's parts on the canvas (screen px), `active` with handles;
+    /// no parts (or no `clip`) takes the board away.
+    DecomposeBoard {
+        #[serde(default)]
+        parts: Vec<crate::board::BoardPart>,
+        #[serde(default)]
+        clip: Option<ScreenRect>,
+        #[serde(default)]
+        active: Option<u32>,
+    },
     /// A WaveLayer row is hovered: a thin click-through frame around `rect`, cut to `clip`
     /// (Photoshop's canvas view); `rect: null` takes it away. Drawn by frame.rs.
     HoverFrame {
@@ -418,6 +428,20 @@ pub enum Event {
     ExternalDragWanted,
     /// Ctrl+F was pressed in Photoshop (hotkeys on): the plugin runs Photoshop's 原位粘贴.
     PasteInPlace,
+    /// 画布拆层 (board.rs): hover / select / edit (the box let go at left…bottom) / toggle /
+    /// dblclick on part `id` (hover with 0: off every part).
+    DecomposeInput {
+        action: &'static str,
+        id: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        left: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        top: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        right: Option<f64>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        bottom: Option<f64>,
+    },
     /// Ctrl / Shift / Alt as held now (after watch-keys on; sent on each change and on start).
     Keys {
         ctrl: bool,

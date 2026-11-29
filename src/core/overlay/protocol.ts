@@ -63,6 +63,9 @@ export type OverlayCommand =
   /** A WaveLayer row is hovered: a thin frame around `rect` on screen, cut to `clip` (the canvas
    *  view). Click-through and never activated; `rect: null` takes it away. */
   | { type: "hover-frame"; rect: ScreenRect | null; clip?: ScreenRect }
+  /** 画布拆层 (board.rs): every part's box on the canvas (screen px), `active` with handles; no parts:
+   *  the board goes. Click-through except presses inside a part, which the board takes. */
+  | { type: "decompose-board"; parts: { id: number; rect: ScreenRect; label: string; color: string; dim: boolean }[]; clip?: ScreenRect; active?: number | null }
   /** A WaveLayer drag left the panel: PNGs for `totalCount` layers are being written (cross-app drag).
    *  `keys` (one per layer version) let the helper say which it already has (external-drag-cached). */
   | { type: "external-drag-prepare"; sessionId: string; docId: number; totalCount: number; keys: string[] }
@@ -196,6 +199,8 @@ export type OverlayEvent =
   | { type: "keys"; ctrl: boolean; shift: boolean; alt: boolean }
   /** Ctrl+F was pressed in Photoshop (hotkeys on): run Photoshop's 原位粘贴 */
   | { type: "paste-in-place" }
+  /** 画布拆层 (board.rs): what the user did on part `id`; edit carries the box let go (screen px) */
+  | { type: "decompose-input"; action: "hover" | "select" | "edit" | "toggle" | "dblclick"; id: number; left?: number; top?: number; right?: number; bottom?: number }
   /** 牵手 Illustrator: a message from the Illustrator panel */
   | { type: "bridge"; from: string; msg: unknown }
   /** 功能设置 changed in the WavePlug app window: apply and save these */
@@ -338,6 +343,10 @@ export function parseOverlayEvent(text: string): OverlayEvent | null {
   }
   if (m?.type === "layer-drag-trash-drop") return { type: "layer-drag-trash-drop" };
   if (m?.type === "paste-in-place") return { type: "paste-in-place" };
+  if (m?.type === "decompose-input" && typeof m.action === "string" && Number.isFinite(Number(m.id))) {
+    const n = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : undefined;
+    return { type: "decompose-input", action: m.action, id: Number(m.id), left: n(m.left), top: n(m.top), right: n(m.right), bottom: n(m.bottom) };
+  }
   if (m?.type === "external-drag-wanted") return { type: "external-drag-wanted" };
   if (m?.type === "keys") return { type: "keys", ctrl: m.ctrl === true, shift: m.shift === true, alt: m.alt === true };
   if (m?.type === "web-drop-leave") return { type: "web-drop-leave" };
@@ -364,6 +373,13 @@ export const selectionKey = (docId: number | null, sel: Rect | null): string =>
  *  `view` = viewInfo.activeView.globalBounds (screen px), `center` = the document point at the
  *  view's centre (`center`, converted from points to document px), `zoom` = 1 for 100%. */
 export interface CanvasView { view: ScreenRect; center: { x: number; y: number }; zoom: number }
+
+/** A screen rectangle back in document pixels (docToScreen undone). */
+export function screenToDoc(r: ScreenRect, v: CanvasView): Rect {
+  const cx = (v.view.left + v.view.right) / 2, cy = (v.view.top + v.view.bottom) / 2;
+  const x = (s: number) => (s - cx + v.center.x) / v.zoom, y = (s: number) => (s - cy + v.center.y) / v.zoom;
+  return { left: x(r.left), top: y(r.top), right: x(r.right), bottom: y(r.bottom) };
+}
 
 /** The document rectangle `r` on screen. */
 export function docToScreen(r: Rect, v: CanvasView): ScreenRect {

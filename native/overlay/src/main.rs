@@ -38,6 +38,7 @@ mod tray;
 mod webdrop;
 #[cfg(windows)]
 mod win;
+mod board;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();

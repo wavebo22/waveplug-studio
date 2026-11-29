@@ -39,6 +39,10 @@ export interface Overlay {
   onPasteInPlace(cb: () => void): () => void;
   /** 悬停边框: frame `rect` (screen px) cut to `clip` on the canvas; null takes it away. */
   hoverFrame(frame: { rect: ScreenRect; clip: ScreenRect } | null): void;
+  /** 画布拆层 (native board.rs): the parts on the canvas, `active` with handles; null takes them away */
+  decomposeBoard(b: { parts: { id: number; rect: ScreenRect; label: string; color: string; dim: boolean }[]; clip: ScreenRect; active: number | null } | null): void;
+  /** what the user does on the board: hover / select / edit (with the box let go) / toggle / dblclick */
+  onDecomposeInput(cb: (e: { action: string; id: number; rect?: ScreenRect }) => void): () => void;
   /** the canvas is somewhere else on screen now: every external window follows it */
   canvasMoved(view: ScreenRect | null): void;
   /** 悬停高亮: the hovered layer's shape tinted on the canvas; false when the helper is too old */
@@ -138,6 +142,7 @@ export function connectOverlay(opts: { launch?: () => Promise<string | null>; au
   const externalDragListeners = new Set<(event: ExternalDragEvent) => void>();
   const trashListeners = new Set<() => void>();
   const pasteListeners = new Set<() => void>();
+  const boardListeners = new Set<(e: { action: string; id: number; rect?: ScreenRect }) => void>();
   const keysListeners = new Set<(keys: { ctrl: boolean; shift: boolean; alt: boolean }) => void>();
   const wantedListeners = new Set<() => void>();
   const webDropListeners = new Set<(event: WebDropEvent) => void>();
@@ -262,6 +267,11 @@ export function connectOverlay(opts: { launch?: () => Promise<string | null>; au
       }
       if (m?.type === "web-drop" || m?.type === "web-drop-leave") {
         webDropListeners.forEach(cb => { try { cb(m); } catch (err) { log("warn", "web drop listener", err); } });
+        return;
+      }
+      if (m?.type === "decompose-input") {
+        const e = { action: String(m.action), id: Number(m.id), rect: m.left !== undefined && m.top !== undefined && m.right !== undefined && m.bottom !== undefined ? { left: m.left, top: m.top, right: m.right, bottom: m.bottom } : undefined };
+        boardListeners.forEach(cb => { try { cb(e); } catch (err) { log("warn", "decompose board listener", err); } });
         return;
       }
       if (m?.type === "paste-in-place") {
@@ -401,6 +411,13 @@ export function connectOverlay(opts: { launch?: () => Promise<string | null>; au
     },
     canvasMoved(view) {
       send({ type: "canvas", view });
+    },
+    decomposeBoard(b) {
+      send(b ? { type: "decompose-board", parts: b.parts, clip: b.clip, active: b.active } : { type: "decompose-board", parts: [] });
+    },
+    onDecomposeInput(cb) {
+      boardListeners.add(cb);
+      return () => { boardListeners.delete(cb); };
     },
     hoverFrame(frame) {
       send(frame ? { type: "hover-frame", rect: frame.rect, clip: frame.clip } : { type: "hover-frame", rect: null });

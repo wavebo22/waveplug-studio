@@ -27,7 +27,7 @@ import { encodePng } from "../core/image/png.ts";
 import { downscale, fullSelection, onWhite } from "../core/image/compose.ts";
 import { cutText, maskOver } from "../core/image/textCut.ts";
 import { frameKey, frameOnScreen } from "../core/overlay/hoverFrame.ts";
-import type { CanvasView } from "../core/overlay/protocol.ts";
+import { type CanvasView, docToScreen, screenToDoc } from "../core/overlay/protocol.ts";
 import { dilate } from "../core/assistant/regions.ts";
 import type { CutPart } from "./aiDecompose.ts";
 import { BLEND_PREFIX, EXPAND_PREFIX, EXTRACT_PREFIX, FILL_PREFIX, GENERATE_PREFIX, UPSCALE_PREFIX } from "../ps/host.ts";
@@ -277,7 +277,9 @@ export function mountApp(root: HTMLElement, svc: Services) {
     const decompose = createAiDecompose({ host: svc.host, fetch: svc.aiFetch, key: () => settings.deepseekKey ?? "", status: (text, kind) => setStatus(text, kind),
       cut: (docId, parts, report, clean, opts) => decomposeCut(docId, parts, report, clean, opts), cancelCut: () => void cancel(),
       maps: (docId, area, size, report) => decomposeMaps(docId, area, size, report),
-      frame: decomposeFrame });
+      frame: decomposeFrame,
+      board: decomposeBoard,
+      onBoardInput: cb => { boardInput = cb; } });
     toolsView.el.insertBefore(decompose.el, toolsView.el.children[1] ?? null);
   }
   const viewBtns = ([["generate", "生成"], ["tools", "工具"]] as const).map(([v, label]) =>
@@ -1004,6 +1006,11 @@ export function mountApp(root: HTMLElement, svc: Services) {
       },
     });
     svc.overlay = overlay;
+    overlay.onDecomposeInput(e => {
+      // the box let go, back in document pixels (the view it was drawn with)
+      const v = boardView && boardWant && boardView.docId === boardWant.docId ? boardView.view : null;
+      boardInput?.({ action: e.action, index: e.id - 1, rect: e.rect && v ? screenToDoc(e.rect, v) : undefined });
+    });
     if (svc.bridgePs) attachIllustratorBridge(overlay, svc.bridgePs, svc.host, (text, kind) => setStatus(text, kind));
     syncMonitor();
     void syncHangGuard();
@@ -2264,7 +2271,8 @@ export function mountApp(root: HTMLElement, svc: Services) {
   const sendDecomposeFrame = (rect: Rect, view: CanvasView) => {
     // only on its own document, while that is the one in front
     const doc = svc.host.activeDoc();
-    const f = doc && doc.id === frameWant?.docId ? frameOnScreen(rect, view, { width: doc.width, height: doc.height }) : null, key = frameKey(f);
+    // (not cut to the picture: a part reaching past the canvas shows where it is)
+    const f = doc && doc.id === frameWant?.docId ? frameOnScreen(rect, view) : null, key = frameKey(f);
     if (key !== frameSentKey) { frameSentKey = key; overlay?.hoverFrame(f); }
   };
   async function frameTick() {
@@ -2288,6 +2296,43 @@ export function mountApp(root: HTMLElement, svc: Services) {
     // the view last read moves the frame at once (a drag), the next read corrects it
     if (frameLast?.docId === docId) sendDecomposeFrame(rect!, frameLast.view);
     if (!frameTimer && !frameBusy) void frameTick();
+  }
+
+  /** 画布拆层: the parts drawn on the canvas by the helper (board.rs), following the canvas like the
+   *  frame (the view read again every FOLLOW_MS); only on their own document while it is in front. */
+  type BoardPart = { rect: Rect; label: string; color: string; dim: boolean };
+  let boardWant: { docId: number; parts: BoardPart[]; active: number | null } | null = null, boardKey = "", boardTimer: ReturnType<typeof setTimeout> | null = null, boardBusy = false;
+  let boardView: { docId: number; view: CanvasView } | null = null;
+  let boardInput: ((e: { action: string; index: number; rect?: Rect }) => void) | null = null;
+  const sendBoard = () => {
+    const doc = svc.host.activeDoc(), want = boardWant, v = boardView;
+    const msg = want && v && doc && doc.id === want.docId && v.docId === want.docId
+      ? { parts: want.parts.map((p, i) => ({ id: i + 1, rect: docToScreen(p.rect, v.view), label: p.label, color: p.color, dim: p.dim })), clip: v.view.view, active: want.active === null ? null : want.active + 1 }
+      : null;
+    const key = msg ? JSON.stringify(msg) : "";
+    if (key === boardKey) return;
+    boardKey = key;
+    overlay?.decomposeBoard(msg);
+  };
+  async function boardTick() {
+    boardTimer = null;
+    const want = boardWant;
+    if (!want || !overlay) return;
+    if (!boardBusy && svc.host.canvasView) {
+      boardBusy = true;
+      try {
+        const view = await svc.host.canvasView(want.docId).catch(() => null);
+        if (view) boardView = { docId: want.docId, view };
+        sendBoard();
+      } finally { boardBusy = false; }
+    }
+    if (boardWant) boardTimer = setTimeout(() => void boardTick(), FOLLOW_MS);
+  }
+  function decomposeBoard(docId: number, parts: BoardPart[] | null, active: number | null) {
+    boardWant = parts && parts.length && overlay ? { docId, parts, active } : null;
+    if (!boardWant) { if (boardTimer) { clearTimeout(boardTimer); boardTimer = null; } sendBoard(); return; }
+    sendBoard();
+    if (!boardTimer && !boardBusy) void boardTick();
   }
 
   async function cancel() {

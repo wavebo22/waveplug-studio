@@ -239,6 +239,11 @@ fn on_command(c: Command) {
         crate::win::canvas_moved(view);
         return;
     }
+    // the board is its own window too (board.rs)
+    if let Command::DecomposeBoard { parts, clip, active } = c {
+        crate::board::set(clip.filter(|_| !parts.is_empty()).map(|clip| crate::board::Board { parts, clip, active }));
+        return;
+    }
     // the hover frame is its own window: nothing for the UI thread to draw
     if let Command::HoverFrame { rect, clip } = c {
         crate::frame::set(rect, clip);
@@ -654,6 +659,7 @@ impl Host {
             match c {
                 Command::ManageComfy { .. } => {} // handled on the server thread, never enters the UI queue
                 Command::HoverFrame { .. } => {} // frame.rs, on its own thread
+                Command::DecomposeBoard { .. } => {} // board.rs, on its own thread
                 Command::Canvas { .. } => {}     // win.rs relayout, on the server thread
                 Command::HoverTint { .. } => {}  // frame.rs, on its own thread
                 Command::PanelAnchor => {}       // win.rs, on the server thread

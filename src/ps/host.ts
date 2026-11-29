@@ -83,9 +83,6 @@ export interface PsHost {
   docExists(id: number): boolean;
   /** Bounds of the active selection, or null when there is none. */
   selectionBounds(docId: number): Promise<Rect | null>;
-  /** AI 拆层 · 调整范围: selects `rect`, then Photoshop's own 变换选区 (its handles on the canvas) until
-   *  the user presses Enter — the new selection's bounds; null when they press Esc. */
-  editRect?(docId: number, rect: Rect): Promise<Rect | null>;
   /** Replaces the selection with these rectangles (their union), one undo step (AI 拆层 shows a part's box). */
   selectRects?(docId: number, rects: Rect[]): Promise<void>;
   /** The composite of `rect` (null: the whole document), scaled down to at most `maxPixels`
