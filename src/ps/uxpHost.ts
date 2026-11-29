@@ -370,6 +370,22 @@ export class UxpHost implements PsHost {
     });
   }
 
+  async editRect(docId: number, rect: Rect): Promise<Rect | null> {
+    const px = (v: number) => ({ _unit: "pixelsUnit", _value: Math.round(v) });
+    const sel = { _ref: "channel", _property: "selection" };
+    const done = await modal("WavePlug 调整拆层范围", async () => {
+      const doc = docById(docId);
+      if (ps().app.activeDocument?.id !== docId) ps().app.activeDocument = doc;
+      const [s] = await play([{ _obj: "set", _target: [sel], to: { _obj: "rectangle", top: px(rect.top), left: px(rect.left), bottom: px(rect.bottom), right: px(rect.right) } }]);
+      if (s?._obj === "error") throw new Error(s.message ?? "Photoshop 没有建立选区");
+      // 变换选区, interactive: the user drags its handles; play returns on Enter (an error on Esc)
+      const [t] = await play([{ _obj: "transform", _target: [sel], freeTransformCenterState: { _enum: "quadCenterState", _value: "QCSAverage" }, _options: { dialogOptions: "display" } }]);
+      return t?._obj !== "error";
+    }, { interactive: true });
+    if (!done) return null;
+    return this.selectionBounds(docId);
+  }
+
   async docPixels(docId: number, rect: Rect | null, maxPixels: number): Promise<Pixels> {
     const doc = docById(docId);
     const r = rect ?? { left: 0, top: 0, right: Math.round(doc.width), bottom: Math.round(doc.height) };
