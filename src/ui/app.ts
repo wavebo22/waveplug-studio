@@ -26,6 +26,8 @@ import { every, h, icon, listen, replace } from "./dom.ts";
 import { encodePng } from "../core/image/png.ts";
 import { downscale, fullSelection, onWhite } from "../core/image/compose.ts";
 import { cutText, maskOver } from "../core/image/textCut.ts";
+import { frameOnScreen } from "../core/overlay/hoverFrame.ts";
+import type { CanvasView } from "../core/overlay/protocol.ts";
 import { dilate } from "../core/assistant/regions.ts";
 import type { CutPart } from "./aiDecompose.ts";
 import { BLEND_PREFIX, EXPAND_PREFIX, EXTRACT_PREFIX, FILL_PREFIX, GENERATE_PREFIX, UPSCALE_PREFIX } from "../ps/host.ts";
@@ -274,7 +276,8 @@ export function mountApp(root: HTMLElement, svc: Services) {
   if (svc.aiFetch) {
     const decompose = createAiDecompose({ host: svc.host, fetch: svc.aiFetch, key: () => settings.deepseekKey ?? "", status: (text, kind) => setStatus(text, kind),
       cut: (docId, parts, report, clean, opts) => decomposeCut(docId, parts, report, clean, opts), cancelCut: () => void cancel(),
-      maps: (docId, area, size, report) => decomposeMaps(docId, area, size, report) });
+      maps: (docId, area, size, report) => decomposeMaps(docId, area, size, report),
+      frame: decomposeFrame });
     toolsView.el.insertBefore(decompose.el, toolsView.el.children[1] ?? null);
   }
   const viewBtns = ([["generate", "生成"], ["tools", "工具"]] as const).map(([v, label]) =>
@@ -2218,7 +2221,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
     const current = { stage: "AI 拆层 · 分区图…", progress: null as number | null, detail: "", promptId: undefined as string | undefined, signal: { aborted: false } };
     run = current; stash = null; renderAll();
     const w = area.right - area.left, h = area.bottom - area.top;
-    const one = async (prompt: string, tag: string): Promise<Pixels> => {
+    const one = async (prompt: string, tag: string, key: string): Promise<Pixels> => {
       const res = await runInpaint(svc.host, comfy, {
         profile: bp, prompt, seed: null, params: effectiveParams(bp, bps), loras: bps.loras, references: {}, count: 1, resultOnly: true,
         selectionMask: { pixels: { width: w, height: h, channels: 1, data: new Uint8Array(w * h).fill(255) }, rect: area },
@@ -2230,7 +2233,12 @@ export function mountApp(root: HTMLElement, svc: Services) {
         debug: settings.debugFiles ? svc.debugSave : undefined,
       });
       if (!res.output) throw new Error("局部重绘没有返回结果");
-      return fitToArea(decodePng(res.output.png), res.output.rect, area, size);
+      const pic = fitToArea(decodePng(res.output.png), res.output.rect, area, size);
+      // kept for looking into a bad map (dev builds: reports\debug_decompose_*.png)
+      svc.debugSave?.(`decompose_${key}_raw.png`, res.output.png);
+      svc.debugSave?.(`decompose_${key}.png`, encodePng(pic));
+      log("info", "decompose map", JSON.stringify({ key, out: res.output.rect, area, size }));
+      return pic;
     };
     try {
       // 文字品红 first and needed; each of the others only adds evidence: one failing doesn't stop the rest
@@ -2238,14 +2246,27 @@ export function mountApp(root: HTMLElement, svc: Services) {
       for (const [i, m] of QWEN_MAPS.entries()) {
         if (current.signal.aborted) break;
         const tag = `分区图 ${i + 1}/${QWEN_MAPS.length}「${m.name}」`;
-        if (i === 0) { out[m.key] = await one(m.prompt, tag); continue; }
-        out[m.key] = await one(m.prompt, tag).catch(e => { if (current.signal.aborted) throw e; log("warn", "decompose map", m.key, e); return null; });
+        if (i === 0) { out[m.key] = await one(m.prompt, tag, m.key); continue; }
+        out[m.key] = await one(m.prompt, tag, m.key).catch(e => { if (current.signal.aborted) throw e; log("warn", "decompose map", m.key, e); return null; });
       }
       return out;
     } finally {
       if (run === current) run = null;
       renderAll();
     }
+  }
+
+  /** AI 拆层 · 悬停: the part's range framed on the canvas (the canvas view read at most every 1.5 s) */
+  let frameView: { docId: number; view: CanvasView | null; at: number } | null = null, frameSeq = 0;
+  async function decomposeFrame(docId: number, rect: Rect | null) {
+    const my = ++frameSeq;
+    if (!rect || !overlay) { overlay?.hoverFrame(null); return; }
+    if (!frameView || frameView.docId !== docId || Date.now() - frameView.at > 1500) {
+      const view = svc.host.canvasView ? await svc.host.canvasView(docId).catch(() => null) : null;
+      frameView = { docId, view, at: Date.now() };
+    }
+    if (my !== frameSeq) return;
+    overlay.hoverFrame(frameView.view ? frameOnScreen(rect, frameView.view) : null);
   }
 
   async function cancel() {

@@ -35,6 +35,8 @@ export interface AiDecomposeDeps {
   cancelCut?(): void;
   /** 分区图: the 局部重绘 workflow's two pictures of `area` at `size` (app.ts). Missing: not offered. */
   maps?(docId: number, area: Rect, size: { width: number; height: number }, report: (text: string) => void): Promise<MapSet>;
+  /** 悬停: a frame round `rect` (document pixels) on the canvas, null takes it away (the helper's hover frame) */
+  frame?(docId: number, rect: Rect | null): void;
 }
 
 const DETAIL_KEY = "wp.decompose.detail", REFINE_KEY = "wp.decompose.refine", CLEAN_KEY = "wp.decompose.clean", SCOPE_KEY = "wp.decompose.scope", MAPS_KEY = "wp.decompose.maps", DIRECT_KEY = "wp.decompose.textDirect";
@@ -177,7 +179,7 @@ export function createAiDecompose(d: AiDecomposeDeps) {
     if (!d.key().trim()) { d.status("先在 WavePlug 程序 › 功能设置 › AI 助手 里填写 DeepSeek API Key", "error"); return; }
     // a new analysis replaces the last one at once: a failure never leaves another picture's boxes up
     if (cutting) return;
-    busy = true; result = null; shown = null; failed = ""; cutResult = ""; skip.clear(); showMaps = false; render();
+    busy = true; result = null; shown = null; failed = ""; cutResult = ""; skip.clear(); showMaps = false; d.frame?.(doc.id, null); render();
     crumb("工具：AI 拆层 分析");
     d.status("AI 拆层：DeepSeek 正在分别找图像和文字…");
     const started = Date.now();
@@ -348,14 +350,30 @@ export function createAiDecompose(d: AiDecomposeDeps) {
     replace(cutInfo, cutting ?? cutResult);
     view.hidden = false;
     // the range itself (`raw`); the margin added for cutting and removing isn't shown
-    const boxes = r.plan.parts.map((p, i) => h("div", { class: "dc-box" + (shown?.i === i ? " on" : ""), style: boxStyle(p.raw, r.area, i % COLORS) }, h("span", { class: "dc-num" }, String(i + 1))));
+    // 悬停一项（列表行或缩略图上的框）：面板里加亮它的框，画布上也框出它的范围；双击：在 PS 里建立选区
+    let rows: HTMLElement[] = [];
+    const hover = (i: number | null) => {
+      boxes.forEach((b, k) => b.classList.toggle("on", k === i || shown?.i === k));
+      rows.forEach((row, k) => row.classList.toggle("hover", k === i));
+      d.frame?.(r.docId, i === null ? null : r.plan.parts[i].raw);
+    };
+    const pointAt = (el: HTMLElement, i: number) => {
+      el.addEventListener("mouseenter", () => hover(i));
+      el.addEventListener("mouseleave", () => hover(null));
+      el.addEventListener("dblclick", e => { e.stopPropagation(); void select(i, false); });
+      return el;
+    };
+    const boxes = r.plan.parts.map((p, i) => pointAt(h("div", { class: "dc-box" + (shown?.i === i ? " on" : ""), style: boxStyle(p.raw, r.area, i % COLORS), title: `${i + 1} ${p.name}：双击在 PS 里选中它的范围`, onClick: () => { shown = { i, crop: false }; render(); } }, h("span", { class: "dc-num" }, String(i + 1))), i));
     const s = shown && r.plan.parts[shown.i];
-    replace(view, h("img", { class: "dc-thumb", src: r.thumb }), ...boxes,
+    // the big ones first, so a small box lying on a big one is on top (and gets the pointer)
+    const area = (k: number) => (r.plan.parts[k].raw.right - r.plan.parts[k].raw.left) * (r.plan.parts[k].raw.bottom - r.plan.parts[k].raw.top);
+    const order = boxes.map((_, k) => k).sort((a, b) => area(b) - area(a));
+    replace(view, h("img", { class: "dc-thumb", src: r.thumb }), ...order.map(k => boxes[k]),
       s ? h("div", { class: "dc-box crop", style: boxStyle(s.crop, r.area, shown!.i % COLORS) }) : null);
     list.hidden = !r.plan.parts.length;
-    replace(list, ...r.plan.parts.map((p, i) => {
-      const row = h("div", { class: "dc-row" + (shown?.i === i ? " on" : ""), title: "点一下：在画面上选中它的范围；再点一下：选中裁剪范围（送去抠图的区域）",
-        onClick: () => void select(i, shown?.i === i && !shown.crop) },
+    rows = r.plan.parts.map((p, i) => {
+      const row = h("div", { class: "dc-row" + (shown?.i === i ? " on" : ""), title: "鼠标停在这一行：画布上框出它的范围；双击：在 PS 里选中它的范围",
+        onClick: () => { shown = { i, crop: false }; render(); } },
         d.cut ? tick(i) : null,
         h("span", { class: "dc-num", style: `color:var(--lc-${i % COLORS})` }, String(i + 1)),
         h("span", { class: "dc-name" }, p.name),
@@ -365,10 +383,9 @@ export function createAiDecompose(d: AiDecomposeDeps) {
           : p.unclassified ? h("span", { class: "dc-tag warn", title: "程序切出了这一块，但 DeepSeek 没有说它是什么：要拆就勾上（名字可以不管）" }, "未分类")
           : p.aligned === false ? h("span", { class: "dc-tag warn", title: "画面上没找到和它对得上的文字位置，框是 DeepSeek 估的，可能不准：点一下它，在 PS 里框好范围，再点「用选区作为范围」" }, "未校准") : null,
         p.refined === false ? h("span", { class: "dc-tag", title: "放大细化时没找到它，框是第一次看整个画面时估的，可能不准" }, "未细化") : null);
-      row.addEventListener("mouseenter", () => boxes[i].classList.add("on"));
-      row.addEventListener("mouseleave", () => { if (shown?.i !== i) boxes[i].classList.remove("on"); });
-      return row;
-    }));
+      return pointAt(row, i);
+    });
+    replace(list, ...rows);
     allBtn.hidden = r.plan.parts.length < 2 || !d.host.selectRects;
     const extra = [...(r.plan.dropped.length ? [`没采用：${r.plan.dropped.join("；")}`] : []), ...(r.notes.length ? [r.notes.join("；")] : [])];
     dropped.hidden = !extra.length;
