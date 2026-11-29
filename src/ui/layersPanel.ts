@@ -3,6 +3,7 @@
 
 import { type Services, store } from "../app/services.ts";
 import { createLayerTreeView } from "./layerTree.ts";
+import { createDecomposeSection } from "./decomposeSection.ts";
 import { askIllustrator, linkOfLayer, pushBoardToIllustrator, pushToIllustrator } from "../app/illustratorBridge.ts";
 import { every, h, replace } from "./dom.ts";
 import { type FileDropSpot, fileBaseName, fileDropResultText, webDrop, webDropResultText, pathsFromDropText, planFileDrop } from "../core/layers/fileDrop.ts";
@@ -31,7 +32,9 @@ export function mountLayersPanel(root: HTMLElement, svc: Services, isShown: () =
     svc.aiFetch ? { fetch: svc.aiFetch, settings: () => { const s = store.settings(); return { key: s.deepseekKey ?? "", model: s.deepseekModel ?? "" }; },
       checker: svc.checker, composite: (docId, edge) => svc.host.docThumbnail(docId, edge) } : undefined);
   const dropEl = h("div", { class: "lp-drop" });
-  const panel = h("div", { class: "lp" }, view.el, hintBar.el, dropEl);
+  // AI 拆层: the parts of an open analysis (the Studio panel's card) above the layers
+  const decompose = createDecomposeSection(() => svc.overlay, svc.host.canvasView ? id => svc.host.canvasView!(id) : undefined);
+  const panel = h("div", { class: "lp" }, decompose.el, view.el, hintBar.el, dropEl);
   replace(root, panel);
   mountFileDrop(panel, dropEl, svc, status, () => void view.refresh(), hintBar, view);
   // hover help is the host's own tooltip from `title` (1.2: the panel's drawn .tip box showed a second copy)

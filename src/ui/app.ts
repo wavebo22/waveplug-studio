@@ -174,7 +174,9 @@ export function mountApp(root: HTMLElement, svc: Services) {
   const thumbs = new Map<string, string>();
   const refs: Record<number, RefSlot | undefined> = {};
   let layerReferenceDropInProgress = false;
-  let run: null | { stage: string; progress: number | null; detail: string; promptId?: string; signal: { aborted: boolean } } = null;
+  /** `quiet`: AI 拆层's own runs — not shown in the canvas corner's generate panel (its card and
+   *  WaveLayer say what it does, and a notice asks to leave Photoshop alone) */
+  let run: null | { stage: string; progress: number | null; detail: string; promptId?: string; signal: { aborted: boolean }; quiet?: boolean } = null;
   let lastCutout: { group: FillGroup; cutout: NonNullable<RunResult["cutout"]> } | null = null;
   let status: { text: string; kind: "info" | "ok" | "error" } = { text: "就绪", kind: "info" };
   let connectionCheckSeq = 0;
@@ -287,6 +289,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
     const decompose = createAiDecompose({ host: svc.host, fetch: svc.aiFetch, key: () => settings.deepseekKey ?? "", status: (text, kind) => setStatus(text, kind),
       cut: (docId, parts, report, clean, opts) => decomposeCut(docId, parts, report, clean, opts), cancelCut: () => void cancel(),
       maps: (docId, area, size, scheme, report) => decomposeMaps(docId, area, size, scheme, report),
+      showLayers: async (docId, ids) => { await svc.layers.select(docId, ids); },
       frame: decomposeFrame,
       board: decomposeBoard,
       onBoardInput: cb => { boardInput = cb; } });
@@ -952,7 +955,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
       action: shown === "blend" ? "融图" : shown === "extract" ? "抠图" : "生成",
       blocked: run ? null : p ? null : `请先在插件面板里导入${label(shown)}工作流`,
       params: [],
-      run: run ? { stage: run.stage + (run.detail ? " · " + run.detail : ""), progress: run.progress ?? 0 } : null,
+      run: run && !run.quiet ? { stage: run.stage + (run.detail ? " · " + run.detail : ""), progress: run.progress ?? 0 } : null,
       status: { tone: status.kind, text: status.text },
       note: run ? `插件正在「${label(mode)}」` : `插件面板现在是「${label(mode)}」；在这里操作会切回「${label(shown)}」`,
     };
@@ -1131,14 +1134,14 @@ export function mountApp(root: HTMLElement, svc: Services) {
         action: actionLabel(),
         blocked: run ? null : blockedReason(),
         params: panelParams(),
-        run: run ? { stage: run.stage + (run.detail ? " · " + run.detail : ""), progress: run.progress ?? 0 } : null,
+        run: run && !run.quiet ? { stage: run.stage + (run.detail ? " · " + run.detail : ""), progress: run.progress ?? 0 } : null,
         status: { tone: status.kind, text: status.text },
         note: null,
         ai: isPromptMode(shown) ? { busy: optBusy, blocked: optBusy ? null : optBlocked(), undo: canRestore() && !optBusy } : null,
         };
       },
       where: () => ({ docId: doc?.id ?? null, sel }),
-      running: () => !!run,
+      running: () => !!run && !run.quiet,
       pluginMode: () => mode,
       panelMode: () => shownPanelMode(mode, settings.panelMode),
       canvasView: id => svc.host.canvasView?.(id) ?? Promise.resolve(null),
@@ -2061,7 +2064,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
    *  reads what the earlier ones left. Layers end up the text on top, then the graphics (front ones
    *  higher), 去除图形, 去除文字, the original. `clean` "off": no steps 2 and 4. Uses `run`, so the
    *  generate page can't start meanwhile, and 取消 stops it. */
-  async function decomposeCut(docId: number, parts: readonly CutPart[], report: (done: number, total: number, text: string) => void, clean: "off" | "box", opts: { textDirect: boolean } = { textDirect: false }): Promise<{ done: number; failed: string[]; stopped: boolean; background: { done: number; total: number; failed: string[] } | null }> {
+  async function decomposeCut(docId: number, parts: readonly CutPart[], report: (done: number, total: number, text: string) => void, clean: "off" | "box", opts: { textDirect: boolean } = { textDirect: false }): Promise<{ done: number; failed: string[]; stopped: boolean; background: { done: number; total: number; failed: string[] } | null; layers: number[] }> {
     if (run) throw new Error("正在生成，等它结束再拆层");
     // 文字直接取出: a text part whose shape the 编号分块 found is taken from the original, no ComfyUI
     const direct = (p: CutPart) => opts.textDirect && p.kind === "text" && !!p.mask && !!svc.host.docPixels;
@@ -2083,10 +2086,11 @@ export function mountApp(root: HTMLElement, svc: Services) {
     if (bp && !bp.options.allowEmptyPrompt) throw new Error(`「局部重绘」当前的工作流「${bp.name}」不支持留空移除，换成移除工作流，或者「去除背景」选「不去除」`);
     if (bp) { const berr = await syncProfile(bp); if (berr) throw new Error(berr); }
     const rps = rp ? store.state(rp.id) : null, bps = bp ? store.state(bp.id) : null;
-    const current = { stage: "AI 拆层准备中…", progress: null as number | null, detail: "", promptId: undefined as string | undefined, signal: { aborted: false } };
+    const current = { stage: "AI 拆层准备中…", progress: null as number | null, detail: "", promptId: undefined as string | undefined, signal: { aborted: false }, quiet: true };
     run = current; stash = null; renderAll();
     const failed: string[] = [];
     let done = 0;
+    report = noticeWhile("正在抠图", report);
     const background = bp ? { done: 0, total: 0, failed: [] as string[] } : null;
     /** a cut-out: its plain layer (`layer`, as a stand-in FillGroup so it can be hidden while reading) */
     type Cut = { layer: FillGroup; cutout: NonNullable<RunResult["cutout"]>; name: string; remove: number };
@@ -2212,7 +2216,9 @@ export function mountApp(root: HTMLElement, svc: Services) {
       const all = [...textCuts, ...graphicCuts];
       const bottom = graphicCuts[0]?.layer ?? null;
       if (bp && graphicCuts.length && bottom && !current.signal.aborted) await removeAll(graphicCuts, "去除图形", all.map(c => c.layer), bottom, "去除图形");
-      return { done, failed, stopped: current.signal.aborted, background };
+      const layers = [...textCuts, ...graphicCuts].map(c => c.layer.layerId);
+      overlay?.hub.toast(current.signal.aborted ? "AI 拆层已停止" : "AI 拆层完成", `抠出 ${layers.length} 个图层，可以继续操作 Photoshop 了`, null, 8000);
+      return { done, failed, stopped: current.signal.aborted, background, layers };
     } finally {
       if (run === current) run = null;
       renderAll();
@@ -2223,7 +2229,20 @@ export function mountApp(root: HTMLElement, svc: Services) {
   /** AI 拆层 · 分区图: the 局部重绘 workflow over `area`, once with each prompt (core/image/qwenMaps.ts),
    *  nothing written into Photoshop; the two pictures as `area` at `size`. Uses `run` (the generate
    *  page can't start meanwhile, 取消 stops it). */
+  /** AI 拆层 running: a notice on the canvas (not the generate panel) asking to leave Photoshop
+   *  alone, renewed as the step changes; `report` wrapped to do it */
+  function noticeWhile<A extends unknown[]>(what: string, report: (...a: A) => void): (...a: A) => void {
+    let last = "", at = 0;
+    return (...a: A) => {
+      report(...a);
+      const text = String(a[a.length - 1] ?? "");
+      if (text === last && Date.now() - at < 15_000) return;
+      last = text; at = Date.now();
+      overlay?.hub.toast(`AI 拆层 · ${what}，请不要操作 Photoshop`, text, null, 20_000);
+    };
+  }
   async function decomposeMaps(docId: number, area: Rect, size: { width: number; height: number }, scheme: MapScheme, report: (text: string) => void): Promise<MapSet> {
+    report = noticeWhile("正在分析", report);
     if (run) throw new Error("正在生成，等它结束再分析");
     const bp = pickFor("inpaint");
     if (!bp) throw new Error("分区图要用「局部重绘」模式的工作流：先导入一个");
@@ -2235,7 +2254,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
     const err = await syncProfile(bp);
     if (err) throw new Error(err);
     const bps = store.state(bp.id);
-    const current = { stage: "AI 拆层 · 分区图…", progress: null as number | null, detail: "", promptId: undefined as string | undefined, signal: { aborted: false } };
+    const current = { stage: "AI 拆层 · 分区图…", progress: null as number | null, detail: "", promptId: undefined as string | undefined, signal: { aborted: false }, quiet: true };
     run = current; stash = null; renderAll();
     const w = area.right - area.left, h = area.bottom - area.top;
     const one = async (prompt: string, tag: string, key: string): Promise<Pixels> => {
@@ -2267,6 +2286,7 @@ export function mountApp(root: HTMLElement, svc: Services) {
         if (i === 0) { out[m.key] = await one(m.prompt, tag, m.key); continue; }
         out[m.key] = await one(m.prompt, tag, m.key).catch(e => { if (current.signal.aborted) throw e; log("warn", "decompose map", m.key, e); return null; });
       }
+      overlay?.hub.toast("AI 拆层 · 分区图做好了", "DeepSeek 正在辨认，可以继续操作 Photoshop 了", null, 6000);
       return out;
     } finally {
       if (run === current) run = null;

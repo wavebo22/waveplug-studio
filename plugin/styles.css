@@ -1195,3 +1195,39 @@ textarea,
 .lt-vpreview-pic { width: 220px; height: 220px; background: var(--c-field); }
 .lt-vpreview-wait { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--c-text-3); font-size: var(--fs-s); }
 .lt-vpreview-cap { margin-top: 4px; font-size: var(--fs-s); color: var(--c-text-2); text-align: center; }
+
+/* AI 拆层 · card (工具 page) */
+.dc-opts-head { display: flex; align-items: center; width: 100%; height: var(--h-s); margin: 0 0 var(--sp-3); padding: 0 var(--sp-1); color: var(--c-text-2); font-size: var(--fs); }
+.dc-opts-head:hover { color: var(--c-text); }
+.dc-opts { margin: 0 0 var(--sp-3); padding-left: var(--sp-2); border-left: 2px solid var(--c-line-soft); }
+.dc-summary { margin: var(--sp-3) 0; padding: var(--sp-3); background: var(--c-field); border: 1px solid var(--c-line-soft); border-radius: var(--r-l); }
+.dc-sum-head { color: var(--c-text-hi); font-weight: var(--fw-strong); margin-bottom: var(--sp-1); }
+.dc-sum-hint { margin-top: var(--sp-2); }
+
+/* AI 拆层 · WaveLayer (above the layers) */
+.dcl { flex: none; display: flex; flex-direction: column; max-height: 48%; margin-bottom: var(--sp-3); border: 1px solid var(--c-accent); border-radius: var(--r-l); background: var(--c-field); }
+.dcl-head { flex: none; display: flex; align-items: center; height: var(--h-m); padding: 0 var(--sp-2); border-bottom: 1px solid var(--c-line-row); }
+.dcl-title { color: var(--c-text-hi); font-weight: var(--fw-strong); margin-right: var(--sp-2); }
+.dcl-count { font-size: var(--fs-s); }
+.dcl-icon, .dcl-text-btn { height: var(--h-xs); min-width: var(--h-xs); margin-left: var(--sp-1); padding: 0 var(--sp-2); border: 1px solid var(--c-line-soft); border-radius: var(--r); color: var(--c-text); font-size: var(--fs-s); }
+.dcl-icon:hover, .dcl-text-btn:hover { background: var(--c-hover); border-color: var(--c-accent); }
+.dcl-icon.is-disabled, .dcl-text-btn.is-disabled { opacity: .4; }
+.dcl-list { flex: 1 1 auto; overflow-y: auto; }
+.dcl-row { display: flex; align-items: center; height: var(--lt-row); padding: 0 var(--sp-2); border-bottom: 1px solid var(--c-line-row); cursor: default; user-select: none; }
+.dcl-row:hover { background: var(--c-hover); }
+.dcl-row.on { background: var(--c-accent-wash-strong); }
+.dcl-row.off .dcl-name { color: var(--c-text-2); text-decoration: line-through; }
+.dcl-sw { flex: none; min-width: 18px; height: 16px; margin: 0 var(--sp-2) 0 var(--sp-1); padding: 0 3px; border-radius: 3px; color: #fff; font-size: var(--fs-s); line-height: 16px; text-align: center; }
+.dcl-name { flex: 1 1 auto; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dcl-tag { flex: none; margin-left: var(--sp-1); padding: 0 var(--sp-1); border-radius: 3px; font-size: var(--fs-s); color: var(--c-text-2); border: 1px solid var(--c-line-soft); }
+.dcl-tag.warn { color: var(--c-warn, #e0a040); border-color: currentColor; }
+.dcl-kind { flex: none; margin-left: var(--sp-1); padding: 0 var(--sp-2); border-radius: 8px; font-size: var(--fs-s); color: #fff; background: #6b6b6b; }
+.dcl-kind.dcl-text { background: #c2364f; }
+.dcl-kind.dcl-front { background: #8a3fc0; }
+.dcl-kind.dcl-back { background: #2f6fc4; }
+.dcl-note { flex: none; padding: var(--sp-2); white-space: pre-wrap; border-top: 1px solid var(--c-line-row); }
+.dcl-foot { flex: none; padding: var(--sp-2); border-top: 1px solid var(--c-line-row); }
+.dcl-seg { margin-bottom: var(--sp-2); }
+.dcl-busy { margin-bottom: var(--sp-2); color: var(--c-text-hi); }
+.dcl.dragging .dcl-list { opacity: .7; }
+.dcl-foot .btn { width: 100%; }

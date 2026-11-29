@@ -42,6 +42,8 @@ export interface DecomposePart {
   /** 编号分块: the region numbers it was made of; a region DeepSeek didn't place: 未分类 */
   regions?: number[];
   unclassified?: boolean;
+  /** 新版 前景主体: a graphic in front, or behind (most of its regions' pixels) */
+  layer?: "front" | "back";
   /** the box came from the second, zoomed-in look (applyRefine) */
   refined?: boolean;
   /** what is sent to 心宝抠图: the box grown by a margin, in document pixels */

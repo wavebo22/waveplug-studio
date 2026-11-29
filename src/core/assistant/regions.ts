@@ -426,7 +426,10 @@ export function parseClassify(value: unknown, regions: readonly Region[], area: 
     used2.set(name, n);
     if (n > 1) name = `${name}（${n}）`;
     const box = padBox(raw, size, g.kind === "text" ? ALIGNED_PAD : ALIGNED_OBJECT_PAD);
-    parts.push({ name, kind: g.kind, raw, box, crop: cropFor(box, size, crop), aligned: !g.unclassified, unclassified: !!g.unclassified, regions: g.ids, mask: { rect: raw, pixels: { width: bw, height: bh, channels: 1, data } } });
+    let fr = 0, bk = 0;
+    for (const id of g.ids) { const rg = byId.get(id); if (rg?.layer === "front") fr += rg.area; else if (rg?.layer === "back") bk += rg.area; }
+    const layer = g.kind === "text" || fr + bk === 0 ? undefined : fr >= bk ? "front" as const : "back" as const;
+    parts.push({ name, kind: g.kind, raw, box, crop: cropFor(box, size, crop), aligned: !g.unclassified, unclassified: !!g.unclassified, regions: g.ids, mask: { rect: raw, pixels: { width: bw, height: bh, channels: 1, data } }, ...(layer ? { layer } : {}) });
     rank.push(g.remove);
   }
   return { parts: rankRemoval(parts, rank), dropped };
