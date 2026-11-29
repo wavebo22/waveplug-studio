@@ -225,12 +225,12 @@ export function createAiDecompose(d: AiDecomposeDeps) {
         if (maps) for (const m of QWEN_MAPS) {
           const pic = maps[m.key], c = q?.checks[m.key];
           if (!pic) { gallery.push({ title: m.name, detail: `${m.rule} · 没有生成`, src: "", used: false }); continue; }
-          gallery.push({ title: m.name, detail: `${m.rule} · ${c ? `${c.used && q!.ok ? "已采用" : "没采用"}（重合 ${Math.round(c.fit * 100)}%）` : ""}`, src: dataUrl(pic), used: !!c?.used && !!q?.ok });
+          gallery.push({ title: m.name, detail: `${m.rule} · ${c ? c.fit === 0 ? "是空的，没采用" : `${c.used && q!.ok ? "已采用" : "没采用"}（画的东西 ${Math.round(c.fit * 100)}% 在原图上）` : ""}`, src: dataUrl(pic), used: !!c?.used && !!q?.ok });
         }
         if (q) log("info", "decompose maps", JSON.stringify({ agree: +q.agree.toFixed(3), checks: q.checks }));
-        if (q && !q.ok) notes.push(`分区图和原图对不上（只有 ${Math.round(q.agree * 100)}% 重合），这次让 DeepSeek 自己找位置`);
+        if (q && !q.ok) notes.push(`分区图和原图对不上（画的文字只有 ${Math.round((q.checks.magenta?.fit ?? 0) * 100)}% 在原图上），这次让 DeepSeek 自己找位置`);
         const skipped = q?.ok ? QWEN_MAPS.filter(m => q.checks[m.key] && !q.checks[m.key]!.used).map(m => `「${m.name}」`) : [];
-        if (skipped.length) notes.push(`分区图${skipped.join("")}和其他几张对不上，没采用`);
+        if (skipped.length) notes.push(`分区图${skipped.join("")}是空的或和原图对不上，没采用`);
         if (maps && q?.ok) {
           const regions = segmentMasks(px.width, px.height, q);
           if (regions.length) {

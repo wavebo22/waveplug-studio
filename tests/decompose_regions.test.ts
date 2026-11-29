@@ -117,3 +117,19 @@ test("四张分区图合并：对不上的那张不用；只留文字里没有�
   const bad = combineMaps({ magenta: mag, textOnly: moved }, original);
   assert.equal(bad.checks.textOnly?.used, false);
 });
+
+test("分区图漏画了东西也照样采用（只看画的东西在不在原图上），漏掉的大块从原图补成「分区图漏掉的图形」", async () => {
+  const { combineMaps } = await import("../src/core/image/qwenMaps.ts");
+  const { inkMap } = await import("../src/core/image/textAlign.ts");
+  const { segmentMasks } = await import("../src/core/assistant/regions.ts");
+  const isPine = (x: number, y: number) => inR(x, y, 20, 400, 200, 560) && (x * 3 + y) % 9 < 4;
+  const original = inkMap(pic((x, y) => isText(x, y) ? [60, 40, 20] : isPine(x, y) ? [110, 100, 60] : [235, 225, 195]));
+  // the map has the text only: the pine is left out
+  const mag = pic((x, y) => isText(x, y) ? MAG : null);
+  const q = combineMaps({ magenta: mag }, original);
+  assert.ok(q.ok, JSON.stringify(q.checks));
+  assert.ok(q.agree < 0.8, "漏画让覆盖率变低，但不影响采用");
+  const rs = segmentMasks(W, H, q);
+  assert.ok(rs.some(r => r.kind === "missed" && r.box.left <= 25 && r.box.right >= 195 && r.box.top <= 405), JSON.stringify(rs.map(r => [r.kind, r.box])));
+  assert.equal(rs.filter(r => r.kind === "text").length, 1);
+});

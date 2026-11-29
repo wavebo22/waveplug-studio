@@ -91,8 +91,13 @@ export function coverage(points: Uint8Array, ref: Uint8Array, w: number, h: numb
 /** below this agreement the maps are not used (they don't lie over the picture) */
 export const MIN_AGREEMENT = 0.6;
 
-/** a 只留文字 / 只留图形 picture is used when this share of what it shows lies on what 1 and 2 showed */
-export const MIN_EXTRA_FIT = 0.8;
+/** a picture is used when this share of what it drew lies on something in the original (within a
+ *  few pixels). Leaving things out doesn't count against it (Qwen drops faint backgrounds, pine
+ *  branches…: 「诗画东方」 11-29 covered only 52% of the original yet lay on it 100%); a picture
+ *  moved by 15 px scores ~70%. */
+export const MIN_PRECISION = 0.85;
+/** a picture with less than this share of the area not white is empty (「只留文字」 came back blank) */
+const MIN_FILLED = 0.0005;
 
 export interface CombinedMaps {
   /** 1: text (the magenta, and 只留文字's black when used) */
@@ -102,37 +107,47 @@ export interface CombinedMaps {
   /** per used extra picture, its not-white (for telling a seal from text) */
   textOnly: Uint8Array | null;
   artOnly: Uint8Array | null;
-  /** how well 1 + 2 lie over the original; ok: they are used at all */
+  /** how much of the original 1 + 2 show (for the log), and whether 文字品红 lies on the original
+   *  (ok: the maps are used at all) */
   agree: number;
   ok: boolean;
+  /** the original's ink no used picture shows (what Qwen left out) */
+  missed: Uint8Array;
   /** per picture: how well it fits (1 + 2: with the original; the others: with 1 + 2), and whether it was used */
   checks: Partial<Record<MapKey, { fit: number; used: boolean }>>;
 }
 
-/** The pictures (same size as `original`, the original's ink map) as masks. 文字品红 is needed; the
- *  others are used when they fit (a picture that moved or redrew things is left out). */
+/** The pictures (same size as `original`, the original's ink map) as masks. 文字品红 is needed; every
+ *  picture is used when what it drew lies on the original (MIN_PRECISION) and it isn't empty. */
 export function combineMaps(maps: MapSet, original: InkMap): CombinedMaps {
   const w = original.width, h = original.height;
-  const pics = Object.entries(maps).filter((e): e is [MapKey, Pixels] => !!e[1]);
   if (!maps.magenta) throw new Error("缺少文字品红的分区图");
-  for (const [, p] of pics) if (p.width !== w || p.height !== h) throw new Error("分区图和画面大小不一致");
-  const base = foregroundMask(...(maps.black ? [maps.magenta, maps.black] : [maps.magenta]));
-  const agree = agreement(original, base);
-  const checks: CombinedMaps["checks"] = { magenta: { fit: agree, used: true } };
-  if (maps.black) checks.black = { fit: agree, used: true };
-  const extra = (p: Pixels | null | undefined, key: MapKey) => {
-    if (!p) return null;
-    const fg = foregroundMask(p), fit = coverage(fg, base, w, h, 4);
-    checks[key] = { fit, used: fit >= MIN_EXTRA_FIT };
-    return fit >= MIN_EXTRA_FIT ? fg : null;
-  };
-  const textOnly = extra(maps.textOnly, "textOnly"), artOnly = extra(maps.artOnly, "artOnly");
-  const text = textMask(maps.magenta), fg = base.slice();
+  for (const p of Object.values(maps)) if (p && (p.width !== w || p.height !== h)) throw new Error("分区图和画面大小不一致");
+  const checks: CombinedMaps["checks"] = {};
+  const fit = (mask: Uint8Array) => coverage(mask, original.ink, w, h, 3);
+  const filled = (mask: Uint8Array) => { let n = 0; for (let i = 0; i < mask.length; i++) n += mask[i]; return n >= MIN_FILLED * w * h; };
+  const use = (key: MapKey, mask: Uint8Array) => { const f = filled(mask) ? fit(mask) : 0; checks[key] = { fit: f, used: f >= MIN_PRECISION }; return f >= MIN_PRECISION; };
+  // 文字品红 decides for all: its magenta (its whole picture when it has no magenta) must lie on the original
+  const mag = textMask(maps.magenta), magFg = foregroundMask(maps.magenta);
+  const ok = use("magenta", filled(mag) ? mag : magFg);
+  const fgOf = (key: MapKey) => { const p = maps[key]; if (!p) return null; const fg = foregroundMask(p); return use(key, fg) ? fg : null; };
+  const black = fgOf("black"), textOnly = fgOf("textOnly"), artOnly = fgOf("artOnly");
+  const text = mag, fg = magFg.slice();
   for (let i = 0; i < w * h; i++) {
+    if (black?.[i] || artOnly?.[i]) fg[i] = 1;
     if (textOnly?.[i]) { text[i] = 1; fg[i] = 1; }
-    if (artOnly?.[i]) fg[i] = 1;
   }
-  return { text, fg, textOnly, artOnly, agree, ok: agree >= MIN_AGREEMENT, checks };
+  const agree = coverage(original.ink, fg, w, h, 3);
+  // what the original has and no picture shows, a few pixels off the shown parts
+  const W1 = w + 1, sum = new Uint32Array(W1 * (h + 1)), r = 4;
+  for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += fg[y * w + x]; sum[(y + 1) * W1 + x + 1] = sum[y * W1 + x + 1] + row; } }
+  const missed = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    if (!original.ink[y * w + x]) continue;
+    const t = Math.max(0, y - r), b = Math.min(h, y + r + 1), l = Math.max(0, x - r), rr = Math.min(w, x + r + 1);
+    if (sum[b * W1 + rr] - sum[t * W1 + rr] - sum[b * W1 + l] + sum[t * W1 + l] === 0) missed[y * w + x] = 1;
+  }
+  return { text, fg, textOnly, artOnly, agree, ok, checks, missed };
 }
 
 /** The text and graphics ink maps from the two pictures (same size as `original`, the original's

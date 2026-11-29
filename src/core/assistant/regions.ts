@@ -16,7 +16,7 @@ import { type CombinedMaps, foregroundMask, textMask } from "../image/qwenMaps.t
 import { DIGITS } from "../image/grid.ts";
 import { ALIGNED_OBJECT_PAD, ALIGNED_PAD, type CropOptions, type DecomposeDetail, type DecomposePart, type DecomposePlan, type PartKind, type Size, cropFor, padBox, rankRemoval } from "./decompose.ts";
 
-export type RegionKind = "text" | "graphic" | "line" | "dot";
+export type RegionKind = "text" | "graphic" | "line" | "dot" | "missed";
 export interface Region {
   id: number;
   kind: RegionKind;
@@ -78,17 +78,20 @@ export function label(mask: Uint8Array, w: number, h: number): { labels: Int32Ar
 
 /** The regions the two first 分区图 show (same size), numbered top to bottom, left to right. */
 export function segmentRegions(magenta: Pixels, black: Pixels | null): Region[] {
-  return segmentMasks(magenta.width, magenta.height, { text: textMask(magenta), fg: foregroundMask(...(black ? [magenta, black] : [magenta])), textOnly: null, artOnly: null });
+  return segmentMasks(magenta.width, magenta.height, { text: textMask(magenta), fg: foregroundMask(...(black ? [magenta, black] : [magenta])), textOnly: null, artOnly: null, missed: null });
 }
 
 /** a magenta block is a graphic (a seal) when 只留文字 has less than this share of it … */
 const SEAL_TEXT = 0.3;
-/** … and 只留图形 more than this share (without 只留文字: more than SEAL_ART_ALONE) */
-const SEAL_ART = 0.4, SEAL_ART_ALONE = 0.7;
+/** … and 只留图形 more than this share. Both are needed: 只留图形 alone kept a calligraphy title
+ *  (「诗画东方」 11-29), which would have stopped being text. */
+const SEAL_ART = 0.4;
+/** what the original has and no 分区图 shows: a region when it is at least this share of the area */
+const MISSED_AREA = 0.002;
 
 /** The regions in the merged 分区图 masks (core/image/qwenMaps.ts combineMaps), numbered top to
  *  bottom, left to right. */
-export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "text" | "fg" | "textOnly" | "artOnly">): Region[] {
+export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "text" | "fg" | "textOnly" | "artOnly"> & { missed: Uint8Array | null }): Region[] {
   const L = Math.max(w, h);
   // ── text: the magenta, long thin lines taken out (a rule beside a column is a graphic), as lines
   const textInk = finishInk(w, h, maps.text.slice()).ink;
@@ -111,7 +114,7 @@ export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "tex
   // a magenta block 只留文字 dropped and 只留图形 kept is a graphic (a seal): its pixels stay with them
   const onlyText = maps.textOnly ? dilate(maps.textOnly, w, h, 2) : null, onlyArt = maps.artOnly ? dilate(maps.artOnly, w, h, 1) : null;
   const isArt = (b: Rect) => {
-    if (!onlyText && !onlyArt) return false;
+    if (!onlyText || !onlyArt) return false;
     let n = 0, t = 0, a = 0;
     for (let y = b.top; y < b.bottom; y++) for (let x = b.left; x < b.right; x++) {
       const i = y * w + x;
@@ -119,7 +122,7 @@ export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "tex
       n++; if (onlyText?.[i]) t++; if (onlyArt?.[i]) a++;
     }
     if (!n) return false;
-    return onlyText ? t / n < SEAL_TEXT && (!onlyArt || a / n > SEAL_ART) : a / n > SEAL_ART_ALONE;
+    return t / n < SEAL_TEXT && a / n > SEAL_ART;
   };
   const textPix = new Uint8Array(w * h);
   const out: Omit<Region, "id">[] = [];
@@ -154,6 +157,28 @@ export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "tex
       : long <= 0.025 * L && c.n >= 0.4 * bw * bh ? "dot" : "graphic";
     out.push({ kind, box: b, mask, area: c.n });
   });
+  // ── what the maps left out (pine branches, a painted strip, 11-29): large pieces of the original's
+  // ink no picture shows, off the text — DeepSeek decides (it may skip a faint background)
+  if (maps.missed) {
+    const m = new Uint8Array(w * h);
+    for (let i = 0; i < w * h; i++) m[i] = maps.missed[i] && !near[i] && !g[i] ? 1 : 0;
+    const R = Math.max(3, Math.round(0.01 * L));
+    const lab = label(dilate(m, w, h, R), w, h);
+    const mb = Array.from({ length: lab.count }, () => ({ left: w, top: h, right: 0, bottom: 0, n: 0 }));
+    for (let i = 0; i < w * h; i++) {
+      if (!m[i]) continue;
+      const c = mb[lab.labels[i]], x = i % w, y = (i / w) | 0;
+      c.left = Math.min(c.left, x); c.top = Math.min(c.top, y); c.right = Math.max(c.right, x + 1); c.bottom = Math.max(c.bottom, y + 1); c.n++;
+    }
+    mb.forEach((c, k) => {
+      if (c.n < MISSED_AREA * w * h) return;
+      const b = { left: c.left, top: c.top, right: c.right, bottom: c.bottom }, bw = rectW(b), bh = rectH(b);
+      const mask = new Uint8Array(bw * bh);
+      // the shape: the found pieces grown to fill their strokes (the ink map marks edges)
+      for (let y = b.top; y < b.bottom; y++) for (let x = b.left; x < b.right; x++) { const i = y * w + x; if (lab.labels[i] === k && !near[i]) mask[(y - b.top) * bw + x - b.left] = 1; }
+      out.push({ kind: "missed", box: b, mask, area: c.n });
+    });
+  }
   // the largest MAX_REGIONS, numbered in reading order (rows of about a line's height)
   const kept = out.sort((a, b) => b.area - a.area).slice(0, MAX_REGIONS);
   const row = Math.max(4, 0.02 * L);
@@ -208,7 +233,7 @@ export const CLASSIFY_SYSTEM = `你是图像拆层助手。用户要把一张平
 
 输出格式：{"parts":[{"name":"文字“围炉煮茶”","kind":"text","ids":[1,2],"remove":3},{"name":"茶炉静物插画","kind":"object","ids":[5,6,9],"remove":1}],"skip":[4]}`;
 
-const KIND_NAME: Record<RegionKind, string> = { text: "文字", graphic: "图形", line: "细线", dot: "小圆点" };
+const KIND_NAME: Record<RegionKind, string> = { text: "文字", graphic: "图形", line: "细线", dot: "小圆点", missed: "分区图漏掉的图形（可能是背景）" };
 
 const DETAIL: Record<DecomposeDetail, string> = {
   coarse: "拆分粒度：粗。部分尽量少：挨在一起的文字合成一块（标题和副标题、一整个价格区连同它的列表），连在一起的插画和装饰合成一块。",
