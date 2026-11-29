@@ -97,3 +97,23 @@ test("文字直接取出：笔画不透明、底色透明，抗锯齿边缘半�
   const m = maskOver({ width: 2, height: 2, channels: 1, data: new Uint8Array([255, 0, 0, 255]) }, { left: 0, top: 0, right: 20, bottom: 20 }, { left: 0, top: 0, right: 20, bottom: 20 }, 4, 4);
   assert.deepEqual(Array.from(m), [1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 0, 0, 1, 1]);
 });
+
+test("四张分区图合并：对不上的那张不用；只留文字里没有、只留图形里有的品红块是图形（印章）", async () => {
+  const { combineMaps } = await import("../src/core/image/qwenMaps.ts");
+  const { inkMap } = await import("../src/core/image/textAlign.ts");
+  const { segmentMasks } = await import("../src/core/assistant/regions.ts");
+  const isSeal = (x: number, y: number) => (x - 330) ** 2 + (y - 120) ** 2 <= 400 && (x + y) % 4 !== 0;
+  const original = inkMap(pic((x, y) => isText(x, y) || isSeal(x, y) ? [60, 40, 20] : isArt(x, y) && (x * y) % 7 < 3 ? [90, 60, 30] : [235, 225, 195]));
+  const mag = pic((x, y) => isText(x, y) || isSeal(x, y) ? MAG : isArt(x, y) ? ART : null);
+  const textOnly = pic((x, y) => isText(x, y) ? [0, 0, 0] : null);
+  const artOnly = pic((x, y) => isSeal(x, y) ? [200, 30, 40] : isArt(x, y) ? ART : null);
+  const moved = pic((x, y) => isText(x - 120, y + 300) ? [0, 0, 0] : null);
+  const q = combineMaps({ magenta: mag, black, textOnly, artOnly }, original);
+  assert.ok(q.ok && q.checks.textOnly?.used && q.checks.artOnly?.used, JSON.stringify(q.checks));
+  const rs = segmentMasks(W, H, q);
+  assert.ok(!rs.some(r => r.kind === "text" && r.box.left >= 300), "印章不该算文字");
+  assert.ok(rs.some(r => r.kind !== "text" && r.box.left >= 300 && r.box.right <= 360), "印章是图形");
+  assert.equal(rs.filter(r => r.kind === "text").length, 1);
+  const bad = combineMaps({ magenta: mag, textOnly: moved }, original);
+  assert.equal(bad.checks.textOnly?.used, false);
+});

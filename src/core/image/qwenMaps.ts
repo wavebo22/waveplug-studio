@@ -14,6 +14,19 @@ import { type InkMap, finishInk } from "./textAlign.ts";
 export const QWEN_TEXT_PROMPT = "保持画面中所有元素的位置、大小、形状完全不变，不要移动、缩放、重画或删除任何东西，也不要添加新的东西。把所有背景（纸张纹理、底色、色块、桌面、阴影）全部去掉，填充为纯白色。把所有文字（标题、标语、价格数字和¥符号、正文小字、竖排文字、地址）改成纯品红色（#FF00FF），文字的笔画形状保持不变。文字以外的所有图形（插画、印章、圆点、图标、竖线、虚线）保持原来的颜色；原本是白色或很浅的图形（如烟雾、热气）改成浅灰色，让它在白底上看得见。";
 export const QWEN_BLACK_PROMPT = "保持画面中所有元素的位置、大小、形状完全不变，不要移动、缩放、重画或删除任何东西，也不要添加新的东西。把所有背景（纸张纹理、底色、色块、桌面、阴影）全部去掉，填充为纯白色。把所有文字（标题、标语、正文小字、竖排文字、地址）改成纯黑色。文字以外的所有图形（插画、印章、圆点、图标、装饰线）保持原来的颜色。";
 
+export const QWEN_TEXT_ONLY_PROMPT = "保持画面中所有文字的位置、大小、形状完全不变，不要移动、缩放或重画任何文字。删除画面中文字以外的所有东西（插画、照片、印章、图标、圆点、线条、色块、纸张纹理、背景），全部填充为纯白色。把所有文字（标题、标语、价格数字和¥符号、正文小字、竖排文字、地址）改成纯黑色。不要添加新的东西。";
+export const QWEN_ART_ONLY_PROMPT = "保持画面中所有图形的位置、大小、形状和颜色完全不变，不要移动、缩放或重画任何东西。删除画面中所有的文字（标题、标语、价格数字和¥符号、正文小字、竖排文字、地址），删除背景（纸张纹理、底色、色块、桌面、阴影），全部填充为纯白色。插画、印章、圆点、图标、竖线、虚线都保留原来的颜色；原本是白色或很浅的图形（如烟雾、热气）改成浅灰色，让它在白底上看得见。不要添加新的东西。";
+
+export type MapKey = "magenta" | "black" | "textOnly" | "artOnly";
+/** the 分区图, in the order they are made: each one picture of the whole area by one rule */
+export const QWEN_MAPS: { key: MapKey; name: string; rule: string; prompt: string }[] = [
+  { key: "magenta", name: "文字品红", rule: "白底，文字品红，图形原色：找文字", prompt: QWEN_TEXT_PROMPT },
+  { key: "black", name: "文字黑色", rule: "白底，文字黑色，图形原色：补全图形", prompt: QWEN_BLACK_PROMPT },
+  { key: "textOnly", name: "只留文字", rule: "只留文字（黑色）：确认哪些是字", prompt: QWEN_TEXT_ONLY_PROMPT },
+  { key: "artOnly", name: "只留图形", rule: "只留图形（原色）：确认哪些是图形", prompt: QWEN_ART_ONLY_PROMPT },
+];
+export type MapSet = Partial<Record<MapKey, Pixels | null>>;
+
 const px = (p: Pixels, i: number): [number, number, number] => {
   const o = i * p.channels;
   if (p.channels >= 3) {
@@ -57,12 +70,17 @@ export function foregroundMask(...pics: Pixels[]): Uint8Array {
 
 /** The share of `original`'s ink within `reach` pixels of `fg`: how well the map lies over the picture. */
 export function agreement(original: InkMap, fg: Uint8Array, reach = 3): number {
-  const w = original.width, h = original.height, W1 = w + 1;
+  return coverage(original.ink, fg, original.width, original.height, reach);
+}
+
+/** The share of `points` that have a pixel of `ref` within `reach`. */
+export function coverage(points: Uint8Array, ref: Uint8Array, w: number, h: number, reach: number): number {
+  const W1 = w + 1;
   const sum = new Uint32Array(W1 * (h + 1));
-  for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += fg[y * w + x]; sum[(y + 1) * W1 + x + 1] = sum[y * W1 + x + 1] + row; } }
+  for (let y = 0; y < h; y++) { let row = 0; for (let x = 0; x < w; x++) { row += ref[y * w + x] ? 1 : 0; sum[(y + 1) * W1 + x + 1] = sum[y * W1 + x + 1] + row; } }
   let ink = 0, near = 0;
   for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-    if (!original.ink[y * w + x]) continue;
+    if (!points[y * w + x]) continue;
     ink++;
     const l = Math.max(0, x - reach), t = Math.max(0, y - reach), r = Math.min(w, x + reach + 1), b = Math.min(h, y + reach + 1);
     if (sum[b * W1 + r] - sum[t * W1 + r] - sum[b * W1 + l] + sum[t * W1 + l] > 0) near++;
@@ -72,6 +90,50 @@ export function agreement(original: InkMap, fg: Uint8Array, reach = 3): number {
 
 /** below this agreement the maps are not used (they don't lie over the picture) */
 export const MIN_AGREEMENT = 0.6;
+
+/** a 只留文字 / 只留图形 picture is used when this share of what it shows lies on what 1 and 2 showed */
+export const MIN_EXTRA_FIT = 0.8;
+
+export interface CombinedMaps {
+  /** 1: text (the magenta, and 只留文字's black when used) */
+  text: Uint8Array;
+  /** 1: anything (every used picture's not-white) */
+  fg: Uint8Array;
+  /** per used extra picture, its not-white (for telling a seal from text) */
+  textOnly: Uint8Array | null;
+  artOnly: Uint8Array | null;
+  /** how well 1 + 2 lie over the original; ok: they are used at all */
+  agree: number;
+  ok: boolean;
+  /** per picture: how well it fits (1 + 2: with the original; the others: with 1 + 2), and whether it was used */
+  checks: Partial<Record<MapKey, { fit: number; used: boolean }>>;
+}
+
+/** The pictures (same size as `original`, the original's ink map) as masks. 文字品红 is needed; the
+ *  others are used when they fit (a picture that moved or redrew things is left out). */
+export function combineMaps(maps: MapSet, original: InkMap): CombinedMaps {
+  const w = original.width, h = original.height;
+  const pics = Object.entries(maps).filter((e): e is [MapKey, Pixels] => !!e[1]);
+  if (!maps.magenta) throw new Error("缺少文字品红的分区图");
+  for (const [, p] of pics) if (p.width !== w || p.height !== h) throw new Error("分区图和画面大小不一致");
+  const base = foregroundMask(...(maps.black ? [maps.magenta, maps.black] : [maps.magenta]));
+  const agree = agreement(original, base);
+  const checks: CombinedMaps["checks"] = { magenta: { fit: agree, used: true } };
+  if (maps.black) checks.black = { fit: agree, used: true };
+  const extra = (p: Pixels | null | undefined, key: MapKey) => {
+    if (!p) return null;
+    const fg = foregroundMask(p), fit = coverage(fg, base, w, h, 4);
+    checks[key] = { fit, used: fit >= MIN_EXTRA_FIT };
+    return fit >= MIN_EXTRA_FIT ? fg : null;
+  };
+  const textOnly = extra(maps.textOnly, "textOnly"), artOnly = extra(maps.artOnly, "artOnly");
+  const text = textMask(maps.magenta), fg = base.slice();
+  for (let i = 0; i < w * h; i++) {
+    if (textOnly?.[i]) { text[i] = 1; fg[i] = 1; }
+    if (artOnly?.[i]) fg[i] = 1;
+  }
+  return { text, fg, textOnly, artOnly, agree, ok: agree >= MIN_AGREEMENT, checks };
+}
 
 /** The text and graphics ink maps from the two pictures (same size as `original`, the original's
  *  ink map); `ok` false when they don't lie over the picture. */

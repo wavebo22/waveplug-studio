@@ -9,8 +9,8 @@ import {
   alignTextParts, decomposeRequest, isDecomposeDetail, parseDecomposeAnswer, refineRegion, refineRequest, visionSize, withManualBox,
 } from "../core/assistant/decompose.ts";
 import { inkMap } from "../core/image/textAlign.ts";
-import { qwenInk } from "../core/image/qwenMaps.ts";
-import { CLASSIFY_SYSTEM, classifyRequest, drawRegions, parseClassify, segmentRegions } from "../core/assistant/regions.ts";
+import { type MapSet, QWEN_MAPS, combineMaps } from "../core/image/qwenMaps.ts";
+import { CLASSIFY_SYSTEM, classifyRequest, drawRegions, parseClassify, segmentMasks } from "../core/assistant/regions.ts";
 import { withGrid } from "../core/image/grid.ts";
 import { type Pixels, encodePng } from "../core/image/png.ts";
 import type { Rect } from "../core/image/region.ts";
@@ -34,7 +34,7 @@ export interface AiDecomposeDeps {
   cut?(docId: number, parts: readonly CutPart[], report: (done: number, total: number, text: string) => void, clean: CleanMode, opts: { textDirect: boolean }): Promise<{ done: number; failed: string[]; stopped: boolean; background: { done: number; total: number; failed: string[] } | null }>;
   cancelCut?(): void;
   /** 分区图: the 局部重绘 workflow's two pictures of `area` at `size` (app.ts). Missing: not offered. */
-  maps?(docId: number, area: Rect, size: { width: number; height: number }, report: (text: string) => void): Promise<{ magenta: Pixels; black: Pixels | null }>;
+  maps?(docId: number, area: Rect, size: { width: number; height: number }, report: (text: string) => void): Promise<MapSet>;
 }
 
 const DETAIL_KEY = "wp.decompose.detail", REFINE_KEY = "wp.decompose.refine", CLEAN_KEY = "wp.decompose.clean", SCOPE_KEY = "wp.decompose.scope", MAPS_KEY = "wp.decompose.maps", DIRECT_KEY = "wp.decompose.textDirect";
@@ -69,6 +69,8 @@ interface Result {
   /** what the second look couldn't do */
   notes: string[];
   note: string;
+  /** 查看分区图: each Qwen picture (and the numbered one DeepSeek saw) with what became of it */
+  gallery: { title: string; detail: string; src: string; used: boolean }[];
 }
 
 function dataUrl(p: Pixels): string {
@@ -117,6 +119,9 @@ export function createAiDecompose(d: AiDecomposeDeps) {
   const runBtn = h("button", { class: "btn tool-btn wide primary", title: "把画面发给 DeepSeek（deepseek-flash），同时问两次：一次找图像、物件和装饰图形，一次找文字，合起来列出可以拆成独立图层的部分（文字在上）。只分析，不改动文档", onClick: () => void run() }, "分析画面");
   const info = h("div", { class: "tool-info muted" });
   const view = h("div", { class: "dc-view" });
+  let showMaps = false, bigMap = -1;
+  const mapsBtn = h("button", { class: "btn tool-btn wide", title: "看这次生成的每张分区图，和交给 DeepSeek 的编号图；点一张放大", onClick: () => { showMaps = !showMaps; bigMap = -1; render(); } }, "查看分区图");
+  const mapsView = h("div", { class: "dc-maps" });
   const list = h("div", { class: "dc-list" });
   const allBtn = h("button", { class: "btn tool-btn wide", title: "在画面上选中全部部分的范围", onClick: () => void select(null, false) }, "选中全部范围");
   const dropped = h("div", { class: "muted small dc-dropped" });
@@ -172,7 +177,7 @@ export function createAiDecompose(d: AiDecomposeDeps) {
     if (!d.key().trim()) { d.status("先在 WavePlug 程序 › 功能设置 › AI 助手 里填写 DeepSeek API Key", "error"); return; }
     // a new analysis replaces the last one at once: a failure never leaves another picture's boxes up
     if (cutting) return;
-    busy = true; result = null; shown = null; failed = ""; cutResult = ""; skip.clear(); render();
+    busy = true; result = null; shown = null; failed = ""; cutResult = ""; skip.clear(); showMaps = false; render();
     crumb("工具：AI 拆层 分析");
     d.status("AI 拆层：DeepSeek 正在分别找图像和文字…");
     const started = Date.now();
@@ -203,6 +208,7 @@ export function createAiDecompose(d: AiDecomposeDeps) {
         thumb = dataUrl(px); sent = dataUrl(withGrid(px));
       } else thumb = sent = await d.host.docThumbnail(doc.id, Math.max(t.width, t.height));
       const notes: string[] = [];
+      const gallery: Result["gallery"] = [];
       let plan: DecomposePlan | null = null;
       // 编号分块: the 分区图 (Qwen, in ComfyUI) cut into regions by the program, DeepSeek only says
       // which numbers are what (core/assistant/regions.ts) — no positions from it, so none drift
@@ -213,15 +219,24 @@ export function createAiDecompose(d: AiDecomposeDeps) {
           notes.push(`分区图没有生成（${(e as Error)?.message ?? e}），这次让 DeepSeek 自己找位置`);
           return null;
         });
-        const q = maps ? qwenInk(maps.magenta, maps.black, inkMap(px)) : null;
-        if (q) log("info", "decompose maps", JSON.stringify({ agree: +q.agree.toFixed(3), black: !!maps!.black }));
+        const q = maps?.magenta ? combineMaps(maps, inkMap(px)) : null;
+        if (maps) for (const m of QWEN_MAPS) {
+          const pic = maps[m.key], c = q?.checks[m.key];
+          if (!pic) { gallery.push({ title: m.name, detail: `${m.rule} · 没有生成`, src: "", used: false }); continue; }
+          gallery.push({ title: m.name, detail: `${m.rule} · ${c ? `${c.used && q!.ok ? "已采用" : "没采用"}（重合 ${Math.round(c.fit * 100)}%）` : ""}`, src: dataUrl(pic), used: !!c?.used && !!q?.ok });
+        }
+        if (q) log("info", "decompose maps", JSON.stringify({ agree: +q.agree.toFixed(3), checks: q.checks }));
         if (q && !q.ok) notes.push(`分区图和原图对不上（只有 ${Math.round(q.agree * 100)}% 重合），这次让 DeepSeek 自己找位置`);
+        const skipped = q?.ok ? QWEN_MAPS.filter(m => q.checks[m.key] && !q.checks[m.key]!.used).map(m => `「${m.name}」`) : [];
+        if (skipped.length) notes.push(`分区图${skipped.join("")}和其他几张对不上，没采用`);
         if (maps && q?.ok) {
-          const regions = segmentRegions(maps.magenta, maps.black);
+          const regions = segmentMasks(px.width, px.height, q);
           if (regions.length) {
             d.status(`AI 拆层：分出 ${regions.length} 块，DeepSeek 正在辨认…`);
             const pxSize = { width: px.width, height: px.height };
-            const value = await ask(CLASSIFY_SYSTEM, classifyRequest(regions, pxSize, detail, hint.value), [dataUrl(drawRegions(px, regions))]);
+            const numbered = dataUrl(drawRegions(px, regions));
+            gallery.push({ title: "编号图", detail: `程序分出的 ${regions.length} 块，交给 DeepSeek 辨认的就是这张`, src: numbered, used: true });
+            const value = await ask(CLASSIFY_SYSTEM, classifyRequest(regions, pxSize, detail, hint.value), [numbered]);
             plan = parseClassify(value, regions, area, px.width / (area.right - area.left), size);
             const loose = plan.parts.filter(p => p.unclassified).length;
             log("info", "decompose classify", JSON.stringify({ doc: doc.name, regions: regions.map(r => [r.id, r.kind, r.box]), parts: plan.parts.map(p => [p.name, p.kind, p.regions, p.raw]), dropped: plan.dropped, answer: JSON.stringify(value).slice(0, 4000) }));
@@ -268,7 +283,7 @@ export function createAiDecompose(d: AiDecomposeDeps) {
         }
       }
       const secs = ((Date.now() - started) / 1000).toFixed(0);
-      result = { docId: doc.id, docName: doc.name, size, thumb, area, plan, notes, note: `${secs} 秒` + (tokens ? ` · ${tokens} tokens` : "") };
+      result = { docId: doc.id, docName: doc.name, size, thumb, area, plan, notes, gallery, note: `${secs} 秒` + (tokens ? ` · ${tokens} tokens` : "") };
       shown = null;
       // a text box that couldn't be aligned may be anywhere: not cut or removed unless the user says so
       plan.parts.forEach((p, i) => { if (p.aligned === false) skip.add(i); });
@@ -314,7 +329,13 @@ export function createAiDecompose(d: AiDecomposeDeps) {
     replace(info, !r && failed ? failed : !r ? "DeepSeek 看画面，列出文字和图形的大致范围和去除顺序（连在一起的插画算一个）。点一项在画面上选中它的范围；不要的取消勾选。按 抠文字 → 去除文字 → 抠图形 → 去除图形 的顺序做。"
       : `「${r.docName}」${r.area.left || r.area.top || r.area.right !== r.size.width || r.area.bottom !== r.size.height ? "选区内" : ""}：${r.plan.parts.length} 个部分（从前到后）· ${r.note}`);
     (cutBtn as any).disabled = busy || !!cutting;
-    if (!r) { replace(view); replace(list); replace(dropped); view.hidden = list.hidden = dropped.hidden = allBtn.hidden = cutBtn.hidden = stopBtn.hidden = cutInfo.hidden = cleanRow.hidden = manualBtn.hidden = true; return; }
+    if (!r) { replace(view); replace(list); replace(dropped); replace(mapsView); view.hidden = list.hidden = dropped.hidden = allBtn.hidden = cutBtn.hidden = stopBtn.hidden = cutInfo.hidden = cleanRow.hidden = manualBtn.hidden = mapsBtn.hidden = mapsView.hidden = true; return; }
+    mapsBtn.hidden = !r.gallery.length;
+    replace(mapsBtn, showMaps ? "收起分区图" : `查看分区图（${r.gallery.length} 张）`);
+    mapsView.hidden = !showMaps || !r.gallery.length;
+    if (showMaps) replace(mapsView, ...r.gallery.map((g, i) => h("div", { class: "dc-map" + (bigMap === i ? " big" : "") + (g.used ? "" : " unused"), title: g.src ? "点一下放大 / 缩小" : "", onClick: () => { if (g.src) { bigMap = bigMap === i ? -1 : i; render(); } } },
+      g.src ? h("img", { class: "dc-map-img", src: g.src }) : h("div", { class: "dc-map-none" }, "没有生成"),
+      h("div", { class: "dc-map-title" }, g.title), h("div", { class: "dc-map-detail muted small" }, g.detail))));
     const picked = r.plan.parts.length - [...skip].filter(i => i < r.plan.parts.length).length;
     cutBtn.hidden = !d.cut || !r.plan.parts.length || !!cutting;
     cleanRow.hidden = cutBtn.hidden;
@@ -374,7 +395,7 @@ export function createAiDecompose(d: AiDecomposeDeps) {
     d.maps ? h("label", { class: "check-row dc-refine", title: "分析时先用「局部重绘」的工作流把画面画成两张分区图（白底、文字品红 / 黑色），程序按颜色把画面切成一块块、标上编号，DeepSeek 只负责说哪几块是同一个东西、叫什么。位置由程序定，不会偏。要多跑两次 ComfyUI" }, mapsBox, h("span", null, "用分区图精确分块（Qwen）")) : null,
     d.maps ? h("label", { class: "check-row dc-refine", title: "用分区图分出的文字，直接按文字形状从原图取出（按旁边的底色算半透明边缘），每块不到 1 秒；不勾就和图形一样交给抠图工作流（每块约 20 秒）" }, directBox, h("span", null, "文字直接从原图取出（快）")) : null,
     h("label", { class: "check-row dc-refine", title: "看完整个画面后，再把每个部分周围放大看一次，框取两次的合并范围（更不容易漏掉边缘）。要多花一两分钟；大图上更有用" }, refineBox, h("span", null, "放大细化每个部分的范围")),
-    runBtn, view, list, manualBtn, allBtn, cleanRow, cutBtn, stopBtn, cutInfo, dropped);
+    runBtn, view, mapsBtn, mapsView, list, manualBtn, allBtn, cleanRow, cutBtn, stopBtn, cutInfo, dropped);
   render();
   return { el };
 }

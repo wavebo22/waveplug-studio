@@ -12,7 +12,7 @@
 import type { Pixels } from "../image/png.ts";
 import { type Rect, rectH, rectW } from "../image/region.ts";
 import { finishInk, textUnits } from "../image/textAlign.ts";
-import { foregroundMask, textMask } from "../image/qwenMaps.ts";
+import { type CombinedMaps, foregroundMask, textMask } from "../image/qwenMaps.ts";
 import { DIGITS } from "../image/grid.ts";
 import { ALIGNED_OBJECT_PAD, ALIGNED_PAD, type CropOptions, type DecomposeDetail, type DecomposePart, type DecomposePlan, type PartKind, type Size, cropFor, padBox, rankRemoval } from "./decompose.ts";
 
@@ -76,11 +76,22 @@ export function label(mask: Uint8Array, w: number, h: number): { labels: Int32Ar
   return { labels, count: compact.size };
 }
 
-/** The regions of the picture the two 分区图 show (same size), numbered top to bottom, left to right. */
+/** The regions the two first 分区图 show (same size), numbered top to bottom, left to right. */
 export function segmentRegions(magenta: Pixels, black: Pixels | null): Region[] {
-  const w = magenta.width, h = magenta.height, L = Math.max(w, h);
+  return segmentMasks(magenta.width, magenta.height, { text: textMask(magenta), fg: foregroundMask(...(black ? [magenta, black] : [magenta])), textOnly: null, artOnly: null });
+}
+
+/** a magenta block is a graphic (a seal) when 只留文字 has less than this share of it … */
+const SEAL_TEXT = 0.3;
+/** … and 只留图形 more than this share (without 只留文字: more than SEAL_ART_ALONE) */
+const SEAL_ART = 0.4, SEAL_ART_ALONE = 0.7;
+
+/** The regions in the merged 分区图 masks (core/image/qwenMaps.ts combineMaps), numbered top to
+ *  bottom, left to right. */
+export function segmentMasks(w: number, h: number, maps: Pick<CombinedMaps, "text" | "fg" | "textOnly" | "artOnly">): Region[] {
+  const L = Math.max(w, h);
   // ── text: the magenta, long thin lines taken out (a rule beside a column is a graphic), as lines
-  const textInk = finishInk(w, h, textMask(magenta)).ink;
+  const textInk = finishInk(w, h, maps.text.slice()).ink;
   const units = textUnits({ width: w, height: h, ink: textInk, sum: new Uint32Array(0) });
   const tiny = (u: Rect) => Math.max(rectW(u), rectH(u)) < 0.015 * L;
   const boxes = units.filter(u => !tiny(u));
@@ -97,9 +108,23 @@ export function segmentRegions(magenta: Pixels, black: Pixels | null): Region[] 
     if (best >= 0) boxes[best] = union(boxes[best], s);
     // else: a dash, a speck: left with the graphics
   }
+  // a magenta block 只留文字 dropped and 只留图形 kept is a graphic (a seal): its pixels stay with them
+  const onlyText = maps.textOnly ? dilate(maps.textOnly, w, h, 2) : null, onlyArt = maps.artOnly ? dilate(maps.artOnly, w, h, 1) : null;
+  const isArt = (b: Rect) => {
+    if (!onlyText && !onlyArt) return false;
+    let n = 0, t = 0, a = 0;
+    for (let y = b.top; y < b.bottom; y++) for (let x = b.left; x < b.right; x++) {
+      const i = y * w + x;
+      if (!textInk[i]) continue;
+      n++; if (onlyText?.[i]) t++; if (onlyArt?.[i]) a++;
+    }
+    if (!n) return false;
+    return onlyText ? t / n < SEAL_TEXT && (!onlyArt || a / n > SEAL_ART) : a / n > SEAL_ART_ALONE;
+  };
   const textPix = new Uint8Array(w * h);
   const out: Omit<Region, "id">[] = [];
   for (const b of boxes) {
+    if (isArt(b)) continue;
     const bw = rectW(b), bh = rectH(b), mask = new Uint8Array(bw * bh);
     let area = 0;
     for (let y = b.top; y < b.bottom; y++) for (let x = b.left; x < b.right; x++) if (textInk[y * w + x]) { mask[(y - b.top) * bw + x - b.left] = 1; textPix[y * w + x] = 1; area++; }
@@ -108,7 +133,7 @@ export function segmentRegions(magenta: Pixels, black: Pixels | null): Region[] 
   // ── graphics: what isn't white in either picture, the text (and its anti-aliased edge) taken out;
   // pieces within ~0.6% of the picture of each other are one region
   const near = dilate(textPix, w, h, 2);
-  const fg = foregroundMask(...(black ? [magenta, black] : [magenta]));
+  const fg = maps.fg;
   const g = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) g[i] = fg[i] && !near[i] ? 1 : 0;
   const { labels, count } = label(dilate(g, w, h, Math.max(2, Math.round(0.006 * L))), w, h);
